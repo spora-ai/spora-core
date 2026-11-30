@@ -10,8 +10,6 @@ use Spora\Drivers\DriverFactory;
 use Spora\Http\Exceptions\AgentPatchValidationException;
 use Spora\Http\Exceptions\EffortValidationException;
 use Spora\Models\Agent;
-use Spora\Models\LLMDriverConfiguration;
-use Spora\Models\SpeechProviderConfiguration;
 use Spora\Services\AgentFavoriteServiceInterface;
 use Spora\Services\AgentPictures\AgentPictureService;
 use Spora\Services\AgentResource;
@@ -137,7 +135,7 @@ final class AgentController
             return $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN);
         }
 
-        $bodyOrError = $this->decodeJsonOrError($request);
+        $bodyOrError = $this->decodeBodyOrError($request);
         if ($bodyOrError instanceof JsonResponse) {
             return $bodyOrError;
         }
@@ -145,25 +143,14 @@ final class AgentController
         return $this->createAgentFromBody((int) $userId, $bodyOrError);
     }
 
-    /**
-     * @return array<string, mixed>|JsonResponse
-     */
-    private function decodeJsonOrError(Request $request): array|JsonResponse
-    {
-        try {
-            return $this->decodeJson($request);
-        } catch (JsonException $e) {
-            return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
-        }
-    }
-
     private function createAgentFromBody(int $userId, array $body): JsonResponse
     {
         $principalId = $this->resolvePrincipalIdForCreate($userId, $body);
         $name = trim((string) ($body['name'] ?? ''));
-        $data = $this->buildAgentData($name, $body);
 
-        $earlyExit = $this->validateAgentCreation($name, $body, $principalId, $data);
+        $validator = new AgentCreationValidator($this->stepCap);
+        $data = $validator->buildData($name, $body);
+        $earlyExit = $validator->validate($name, $body, $principalId, $data);
         if ($earlyExit !== null) {
             return $earlyExit;
         }
@@ -178,66 +165,6 @@ final class AgentController
         } catch (EffortValidationException $e) {
             return $this->unprocessable($e->errorCode(), $e->getMessage());
         }
-    }
-
-    /**
-     * @param array<string, mixed> $body
-     * @return array<string, mixed>
-     */
-    private function buildAgentData(string $name, array $body): array
-    {
-        return [
-            'name'          => $name,
-            'description'   => trim((string) ($body['description'] ?? '')) ?: null,
-            'system_prompt' => trim((string) ($body['system_prompt'] ?? '')) ?: null,
-            // `notes` accepted on POST so an operator can seed runbook text
-            // on first-create, not just PATCH-edit. Mirrors the PATCH path.
-            'notes'         => isset($body['notes']) && is_string($body['notes']) && $body['notes'] !== ''
-                ? $body['notes']
-                : null,
-            'llm_driver_config_id' => isset($body['llm_driver_config_id']) ? (int) $body['llm_driver_config_id'] : null,
-            // The agent's own default, like the patch path. A level the
-            // configuration does not offer is refused below, so the row
-            // never carries a default the run would ignore.
-            'default_effort'   => $body['default_effort'] ?? null,
-            // Per-agent STT override (tier 1 of the cascade). FK to
-            // speech_provider_configurations.id; SET NULL on delete so
-            // a deleted config silently falls back to the cascade. The
-            // operator's intent on POST is the same as on PATCH — accept
-            // an explicit id or omit for "use cascade default".
-            'speech_driver_config_id' => isset($body['speech_driver_config_id']) ? (int) $body['speech_driver_config_id'] : null,
-            // The cap a new agent carries. It is bounded by the ceiling,
-            // so a limit the operator set below the default cannot leave
-            // an agent with a cap it may not have.
-            'max_steps'     => (int) ($body['max_steps'] ?? $this->stepCap->defaultCap()),
-            'allow_followup' => array_key_exists('allow_followup', $body) ? (bool) $body['allow_followup'] : true,
-            // Mirror the schema default when the body omits the field
-            // so a freshly-created agent exposes `voice_message_retention_count: 5`
-            // immediately rather than waiting for a PATCH.
-            'voice_message_retention_count' => (int) ($body['voice_message_retention_count'] ?? 5),
-        ];
-    }
-
-    /**
-     * @param array<string, mixed> $body
-     * @param array<string, mixed> $data
-     */
-    private function validateAgentCreation(string $name, array $body, ?int $principalId, array $data): ?JsonResponse
-    {
-        $capRefusal = null;
-        if (array_key_exists('max_steps', $body)) {
-            try {
-                AgentPatchRequestValidator::validate(['max_steps' => $body['max_steps']], $this->stepCap);
-            } catch (AgentPatchValidationException $e) {
-                $capRefusal = $this->unprocessable($e->errorCode(), $e->getMessage());
-            }
-        }
-
-        return ($name === ''
-                ? $this->error('VALIDATION_ERROR', 'name is required.', Response::HTTP_UNPROCESSABLE_ENTITY)
-                : null)
-            ?? $capRefusal
-            ?? $this->validateProviderConfigReferences($principalId, $data);
     }
 
     /**
@@ -348,7 +275,7 @@ final class AgentController
         $visibleAgent = $this->agentService->getAgent($agentId, $userId);
         $referenceError = $visibleAgent === null
             ? null
-            : $this->validateProviderConfigReferences((int) $visibleAgent->principal_id, $data);
+            : (new AgentCreationValidator($this->stepCap))->validateProviderConfigReferences((int) $visibleAgent->principal_id, $data);
 
         $earlyExit = $validationError
             ?? ($picturePayload instanceof JsonResponse ? $picturePayload : null)
@@ -377,29 +304,6 @@ final class AgentController
      *
      * @param array<string, mixed> $data
      */
-    private function validateProviderConfigReferences(?int $principalId, array $data): ?JsonResponse
-    {
-        $llmConfigId = $data['llm_driver_config_id'] ?? null;
-        $speechConfigId = $data['speech_driver_config_id'] ?? null;
-
-        $llmConfig = $llmConfigId === null ? null : LLMDriverConfiguration::find((int) $llmConfigId);
-        $speechConfig = $speechConfigId === null ? null : SpeechProviderConfiguration::find((int) $speechConfigId);
-
-        $llmIneligible = $principalId !== null && $llmConfigId !== null
-            && ($llmConfig === null || (!$llmConfig->is_global && (int) $llmConfig->principal_id !== $principalId));
-        $speechIneligible = $principalId !== null && $speechConfigId !== null
-            && ($speechConfig === null || (!$speechConfig->is_global && (int) $speechConfig->principal_id !== $principalId));
-
-        if (!$llmIneligible && !$speechIneligible) {
-            return null;
-        }
-
-        return $this->unprocessable(
-            'VALIDATION_ERROR',
-            'Configuration not found or does not belong to the requested principal.',
-        );
-    }
-
     /**
      * Coerce the boolean-flag PATCH fields (is_pinned / is_archived) to
      * real bools. Booleans arrive as either real bools or boolean-strings
