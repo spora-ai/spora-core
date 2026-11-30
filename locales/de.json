@@ -500,5 +500,19 @@
   "tool_call_id and content are required.": "tool_call_id und content sind erforderlich.",
   "tool_call_id is required.": "tool_call_id ist erforderlich.",
   "voice_message_retention_count must be an integer between 0 and 100.": "voice_message_retention_count muss eine ganze Zahl zwischen 0 und 100 sein.",
-  "voice_message_retention_count must be between 0 and 100.": "voice_message_retention_count muss zwischen 0 und 100 liegen."
+  "voice_message_retention_count must be between 0 and 100.": "voice_message_retention_count muss zwischen 0 und 100 liegen.",
+  "Admin — only administrators": "Admin — nur Administratoren",
+  "All — every signed-in user": "Alle — jeder angemeldete Benutzer",
+  "Allow agent creation": "Agentenerstellung erlauben",
+  "Console access": "Konsolenzugriff",
+  "Console access required.": "Konsolenzugriff erforderlich.",
+  "Console — new users can open the console and create groups and agents": "Konsole — neue Benutzer können die Konsole öffnen und Gruppen und Agenten erstellen",
+  "Creating agents is not allowed.": "Agenten erstellen ist nicht erlaubt.",
+  "Creating groups is not allowed.": "Gruppen erstellen ist nicht erlaubt.",
+  "Default role": "Standardrolle",
+  "None — new users have no roles until granted": "Keine — neue Benutzer haben keine Rollen bis zur Vergabe",
+  "Role — only users with the CONSOLE role (or ADMIN)": "Rolle — nur Benutzer mit der CONSOLE-Rolle (oder ADMIN)",
+  "What a newly created or self-registered user starts with. There is no \"admin\" option: granting ADMIN stays an explicit per-user decision.": "Womit ein neu angelegter oder selbst registrierter Benutzer startet. Es gibt keine \"admin\"-Option: Die Vergabe von ADMIN bleibt eine explizite Entscheidung pro Benutzer.",
+  "When on, any signed-in user may create an agent. Turn it off to keep creation admin-only; editing and deleting stay admin-only either way.": "Wenn an, darf jeder angemeldete Benutzer einen Agenten erstellen. Aus lassen, um die Erstellung admin-only zu halten; Bearbeiten und Löschen bleiben so oder so admin-only.",
+  "Who may open the console. \"Role\" is the default enforcement; \"All\" restores the pre-gate behaviour without a code change.": "Wer die Konsole öffnen darf. \"Rolle\" ist die Standarddurchsetzung; \"Alle\" stellt das Verhalten vor der Sperre wieder her, ohne Codeänderung."
 }

@@ -1,0 +1,341 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Database\Capsule\Manager as Capsule;
+use Spora\Auth\AuthService;
+use Spora\Auth\UserRole;
+use Spora\Core\Config;
+use Spora\Core\ConsoleRouteCollector;
+use Spora\Core\RouteDefinitions;
+use Spora\Http\AgentController;
+use Spora\Http\GroupController;
+use Spora\Http\Middleware\AdminMiddleware;
+use Spora\Http\Middleware\ConsoleAccessMiddleware;
+use Spora\Http\UserController;
+use Spora\OpenApi\RouteSpecCollector;
+use Spora\Plugins\PluginLoader;
+use Spora\Services\GroupService;
+use Spora\Services\PrincipalResolver;
+use Spora\Services\PrincipalService;
+
+/**
+ * @return array{0: AuthService}
+ */
+function consoleGateAuthService(string $defaultRole = 'console'): array
+{
+    $pdo = Capsule::connection()->getPdo();
+    $delight = new Delight\Auth\Auth($pdo, null, null, false);
+
+    return [new AuthService($delight, '', '/spora', null, $defaultRole)];
+}
+
+/**
+ * Collect the gated route table the same way `RouteToOpenApi::build()` does.
+ *
+ * @return list<array<string, mixed>>
+ */
+function consoleGateRoutes(?Config $config = null): array
+{
+    $collector = new RouteSpecCollector();
+    RouteDefinitions::register(new ConsoleRouteCollector($collector), $config);
+
+    return $collector->routes();
+}
+
+/**
+ * @param list<array<string, mixed>> $routes
+ * @return list<string>|null
+ */
+function consoleGateMiddleware(array $routes, string $method, string $path): ?array
+{
+    foreach ($routes as $row) {
+        if ($row['method'] === strtoupper($method) && $row['route'] === $path) {
+            return $row['middleware'];
+        }
+    }
+
+    return null;
+}
+
+/**
+ * @param list<array<string, mixed>> $routes
+ */
+function consoleGateGated(array $routes, string $method, string $path): bool
+{
+    $middleware = consoleGateMiddleware($routes, $method, $path);
+
+    return $middleware !== null && in_array(ConsoleAccessMiddleware::class, $middleware, true);
+}
+
+function consoleGateGroupController(): array
+{
+    [$auth] = consoleGateAuthService();
+    $principalService = new PrincipalService(new PrincipalResolver());
+    $groupService = new GroupService($principalService);
+    $controller = new GroupController($auth, $groupService, $principalService);
+
+    return [$controller, $auth];
+}
+
+function consoleGateAgentController(): array
+{
+    [$auth] = consoleGateAuthService();
+    $agentService = new Tests\Unit\Http\StubAgentService();
+    $controller = new AgentController(
+        $auth,
+        $agentService,
+        new Spora\Services\AgentFavoriteService($agentService),
+    );
+
+    return [$controller, $auth];
+}
+
+beforeEach(function (): void {
+    clearSession();
+});
+
+afterEach(function (): void {
+    clearSession();
+});
+
+describe('registration default role', function (): void {
+    it('default=console creates a user holding all three bits', function (): void {
+        [$auth] = consoleGateAuthService('console');
+        $userId = $auth->register('cg-reg-console@example.com', 'Password1!', 'C');
+
+        $user = Spora\Models\User::find($userId);
+        expect((int) $user->roles_mask)->toBe(UserRole::DEFAULT_BUNDLE);
+        expect($user->canAccessConsole())->toBeTrue();
+        expect($user->canCreateGroup())->toBeTrue();
+        expect($user->canCreateAgent())->toBeTrue();
+    });
+
+    it('default=none leaves roles_mask at 0', function (): void {
+        [$auth] = consoleGateAuthService('none');
+        $userId = $auth->register('cg-reg-none@example.com', 'Password1!', 'N');
+
+        $user = Spora\Models\User::find($userId);
+        expect((int) $user->roles_mask)->toBe(0);
+        expect($user->canAccessConsole())->toBeFalse();
+    });
+
+    it('admin-create path (UserController::store) applies the same bundle', function (): void {
+        [$auth] = consoleGateAuthService('console');
+        $controller = new UserController($auth, makeUserService());
+
+        $response = $controller->store(jsonRequest('POST', '/api/v1/users', [
+            'email' => 'cg-reg-admin@example.com',
+            'password' => 'Password1!',
+        ]));
+
+        expect($response->getStatusCode())->toBe(201);
+        $body = json_decode($response->getContent(), true);
+        expect($body['data']['user']['roles'])->toContain('CONSOLE');
+        expect($body['data']['user']['roles'])->toContain('CREATE_GROUP');
+        expect($body['data']['user']['roles'])->toContain('CREATE_AGENT');
+    });
+
+    it('admin-create path with default=none leaves the new user roleless', function (): void {
+        [$auth] = consoleGateAuthService('none');
+        $controller = new UserController($auth, makeUserService());
+
+        $response = $controller->store(jsonRequest('POST', '/api/v1/users', [
+            'email' => 'cg-reg-admin-none@example.com',
+            'password' => 'Password1!',
+        ]));
+
+        expect($response->getStatusCode())->toBe(201);
+        $body = json_decode($response->getContent(), true);
+        expect($body['data']['user']['roles'])->toBe([]);
+    });
+});
+
+describe('creation permission bits', function (): void {
+    it('POST /groups without CREATE_GROUP answers 403 even with the global switch on', function (): void {
+        [$controller, $auth] = consoleGateGroupController();
+        $userId = $auth->register('cg-ck-group-off@example.com', 'Password1!', 'G');
+        Spora\Models\User::where('id', $userId)->update(['roles_mask' => UserRole::CONSOLE]);
+        simulateLoggedInSession($userId, 'cg-ck-group-off@example.com');
+
+        $response = $controller->store(jsonRequest('POST', '/api/v1/groups', ['name' => 'X']));
+
+        expect($response->getStatusCode())->toBe(403);
+        $body = json_decode($response->getContent(), true);
+        expect($body['error']['code'])->toBe('FORBIDDEN');
+    });
+
+    it('POST /agents without CREATE_AGENT answers 403 even with the global switch on', function (): void {
+        [$controller, $auth] = consoleGateAgentController();
+        $userId = $auth->register('cg-ck-agent-off@example.com', 'Password1!', 'A');
+        Spora\Models\User::where('id', $userId)->update(['roles_mask' => UserRole::CONSOLE]);
+        simulateLoggedInSession($userId, 'cg-ck-agent-off@example.com');
+
+        $response = $controller->store(jsonRequest('POST', '/api/v1/agents', ['name' => 'X']));
+
+        expect($response->getStatusCode())->toBe(403);
+        $body = json_decode($response->getContent(), true);
+        expect($body['error']['code'])->toBe('FORBIDDEN');
+    });
+
+    it('ADMIN passes both creation endpoints with no permission bits', function (): void {
+        [$groupController, $auth] = consoleGateGroupController();
+        $userId = $auth->register('cg-ck-admin@example.com', 'Password1!', 'A');
+        makeAdmin($auth, $userId);
+        Spora\Models\User::where('id', $userId)->update(['roles_mask' => Delight\Auth\Role::ADMIN]);
+        simulateLoggedInSession($userId, 'cg-ck-admin@example.com');
+
+        // Reuse the same auth service so the session stays valid.
+        $agentService = new Tests\Unit\Http\StubAgentService();
+        $agentController = new AgentController(
+            $auth,
+            $agentService,
+            new Spora\Services\AgentFavoriteService($agentService),
+        );
+
+        // An empty name reaches validation (422), proving the gate passed.
+        $groupResponse = $groupController->store(jsonRequest('POST', '/api/v1/groups', ['name' => '']));
+        expect($groupResponse->getStatusCode())->toBe(422);
+
+        $agentResponse = $agentController->store(jsonRequest('POST', '/api/v1/agents', []));
+        expect($agentResponse->getStatusCode())->toBe(422);
+    });
+
+    it('a holder of CREATE_GROUP passes the group creation gate', function (): void {
+        [$controller, $auth] = consoleGateGroupController();
+        $userId = $auth->register('cg-ck-group-on@example.com', 'Password1!', 'G');
+        $auth->grantRole($userId, UserRole::CREATE_GROUP);
+        Spora\Models\User::where('id', $userId)->update(['roles_mask' => UserRole::CREATE_GROUP]);
+        simulateLoggedInSession($userId, 'cg-ck-group-on@example.com');
+
+        $response = $controller->store(jsonRequest('POST', '/api/v1/groups', ['name' => '']));
+
+        expect($response->getStatusCode())->toBe(422);
+    });
+});
+
+describe('creation kill-switches', function (): void {
+    it('POST /agents requires AdminMiddleware when SPORA_ALLOW_AGENT_CREATION is off', function (): void {
+        $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_AGENT_CREATION' => false]));
+
+        $middleware = consoleGateMiddleware($routes, 'POST', '/api/v1/agents');
+        expect($middleware)->toContain(AdminMiddleware::class);
+    });
+
+    it('POST /agents carries no AdminMiddleware when SPORA_ALLOW_AGENT_CREATION is on', function (): void {
+        $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_AGENT_CREATION' => true]));
+
+        $middleware = consoleGateMiddleware($routes, 'POST', '/api/v1/agents');
+        expect($middleware)->not->toContain(AdminMiddleware::class);
+    });
+
+    it('POST /groups requires AdminMiddleware when SPORA_ALLOW_GROUP_CREATION is off', function (): void {
+        $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_GROUP_CREATION' => false]));
+
+        $middleware = consoleGateMiddleware($routes, 'POST', '/api/v1/groups');
+        expect($middleware)->toContain(AdminMiddleware::class);
+    });
+});
+
+describe('console gate canary', function (): void {
+    it('exempts the public and bearer surfaces by path', function (): void {
+        $routes = consoleGateRoutes(new Config([
+            'SPORA_GROUP_API' => true,
+            'SPORA_GLOBAL_API' => true,
+            'SPORA_AGENT_API' => true,
+            'SPORA_WORKER_RUNTIME_MODE' => 'server',
+        ]));
+
+        $exempt = [
+            ['GET', '/api/health'],
+            ['GET', '/api/v1/config'],
+            ['POST', '/api/v1/auth/login'],
+            ['POST', '/api/v1/auth/register'],
+            ['GET', '/api/v1/assets/{filename}'],
+            ['GET', '/api/v1/public/media/{id}'],
+            ['GET', '/api/v1/group-api/group'],
+            ['GET', '/api/v1/global-api/groups'],
+            ['GET', '/api/v1/agent-api/chats'],
+        ];
+
+        foreach ($exempt as [$method, $path]) {
+            expect(consoleGateGated($routes, $method, $path))->toBeFalse("{$method} {$path} must be exempt");
+        }
+    });
+
+    it('gates the consoles routes that merely share a bearer prefix', function (): void {
+        $routes = consoleGateRoutes(new Config([
+            'SPORA_GROUP_API' => true,
+            'SPORA_GLOBAL_API' => true,
+            'SPORA_AGENT_API' => true,
+            'SPORA_WORKER_RUNTIME_MODE' => 'server',
+        ]));
+
+        expect(consoleGateGated($routes, 'GET', '/api/v1/global-api-keys'))->toBeTrue();
+        expect(consoleGateGated($routes, 'GET', '/api/v1/groups/{groupId}/api-keys'))->toBeTrue();
+        expect(consoleGateGated($routes, 'GET', '/api/v1/agents'))->toBeTrue();
+        expect(consoleGateGated($routes, 'GET', '/api/v1/users'))->toBeTrue();
+    });
+
+    it('matches exempt prefixes on segment boundaries, not string prefixes', function (): void {
+        $inner = new RouteSpecCollector();
+        $gated = new ConsoleRouteCollector($inner);
+        $handler = [Spora\Http\HealthController::class, 'check'];
+
+        $gated->addRoute('GET', '/api/v1/global-api/groups', $handler, []);
+        $gated->addRoute('GET', '/api/v1/global-api-keys', $handler, []);
+        $gated->addRoute('GET', '/api/v1/auth', $handler, []);
+        $gated->addRoute('GET', '/api/v1/authology', $handler, []);
+        $gated->addRoute('GET', '/api/v1/portal/me', $handler, []);
+
+        $byPath = [];
+        foreach ($inner->routes() as $row) {
+            $byPath[$row['route']] = in_array(ConsoleAccessMiddleware::class, $row['middleware'], true);
+        }
+
+        expect($byPath['/api/v1/global-api/groups'])->toBeFalse();
+        expect($byPath['/api/v1/global-api-keys'])->toBeTrue();
+        expect($byPath['/api/v1/auth'])->toBeFalse();
+        expect($byPath['/api/v1/authology'])->toBeTrue();
+        expect($byPath['/api/v1/portal/me'])->toBeFalse();
+    });
+
+    it('covers plugin-registered routes through the decorator', function (): void {
+        $dispatcher = new Symfony\Component\EventDispatcher\EventDispatcher();
+        $loader = new PluginLoader(['/tmp/spora_no_plugins_' . uniqid()], null, $dispatcher);
+        $loader->boot();
+
+        $dispatcher->addListener(
+            Spora\Events\RoutesRegisteringEvent::class,
+            static function (Spora\Events\RoutesRegisteringEvent $event): void {
+                $event->routes()->addRoute('GET', '/api/v1/plugin-thing', [Spora\Http\HealthController::class, 'check'], []);
+            },
+        );
+
+        $inner = new RouteSpecCollector();
+        $loader->registerRoutes(new ConsoleRouteCollector($inner));
+
+        $routes = $inner->routes();
+        expect($routes)->toHaveCount(1);
+        expect($routes[0]['middleware'])->toContain(ConsoleAccessMiddleware::class);
+    });
+});
+
+describe('no-user routes stay ungated', function (): void {
+    it('login, register, me, logout and password carry no console gate', function (): void {
+        $routes = consoleGateRoutes();
+
+        $ungated = [
+            ['POST', '/api/v1/auth/login'],
+            ['POST', '/api/v1/auth/register'],
+            ['GET', '/api/v1/auth/me'],
+            ['POST', '/api/v1/auth/logout'],
+            ['PATCH', '/api/v1/auth/password'],
+            ['GET', '/api/v1/config'],
+        ];
+
+        foreach ($ungated as [$method, $path]) {
+            expect(consoleGateGated($routes, $method, $path))->toBeFalse("{$method} {$path} must stay ungated");
+        }
+    });
+});

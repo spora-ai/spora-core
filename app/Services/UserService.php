@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Spora\Services;
 
-use Delight\Auth\Role;
 use Delight\Auth\Status;
 use Illuminate\Support\Carbon;
+use Spora\Auth\UserRole;
 use Spora\Models\Principal;
 use Spora\Models\User;
 use Spora\Services\UserPictures\UserPictureService;
@@ -17,14 +17,6 @@ use Spora\Services\UserPictures\UserPictureService;
  */
 final class UserService implements UserServiceInterface
 {
-    private const ROLE_MAP = [
-        'ADMIN'       => Role::ADMIN,
-        'AUTHOR'      => Role::AUTHOR,
-        'CONSULTANT'  => Role::CONSULTANT,
-        'COORDINATOR' => Role::COORDINATOR,
-        'MODERATOR'   => Role::MODERATOR,
-    ];
-
     /**
      * `$userPictures` is nullable so a caller that does not care about the
      * avatar column can leave it out — `serializeUser()` skips the lookup
@@ -128,7 +120,7 @@ final class UserService implements UserServiceInterface
             return null;
         }
 
-        $roleValue = self::ROLE_MAP[strtoupper($role)] ?? null;
+        $roleValue = UserRole::bitFor($role);
         if ($roleValue === null) {
             return null;
         }
@@ -146,7 +138,7 @@ final class UserService implements UserServiceInterface
             return null;
         }
 
-        $roleValue = self::ROLE_MAP[strtoupper($role)] ?? null;
+        $roleValue = UserRole::bitFor($role);
         if ($roleValue === null) {
             return null;
         }
@@ -165,7 +157,7 @@ final class UserService implements UserServiceInterface
         }
 
         $roles = [];
-        foreach (self::ROLE_MAP as $name => $value) {
+        foreach (UserRole::MAP as $name => $value) {
             if ($user->hasRole($value)) {
                 $roles[] = $name;
             }
@@ -268,7 +260,7 @@ final class UserService implements UserServiceInterface
     private function serializeUser(User $user): array
     {
         $roles = [];
-        foreach (self::ROLE_MAP as $name => $value) {
+        foreach (UserRole::MAP as $name => $value) {
             if ($user->hasRole($value)) {
                 $roles[] = $name;
             }

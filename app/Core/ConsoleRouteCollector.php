@@ -1,0 +1,61 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Spora\Core;
+
+use Spora\Http\Middleware\ConsoleAccessMiddleware;
+
+/**
+ * Wraps a collector and appends the console gate to every non-exempt
+ * registration, whatever the registration site.
+ *
+ * The exempt list is matched on segment boundaries, so a bearer
+ * surface (`/api/v1/group-api/...`) stays reachable while a console
+ * route that merely starts with the same characters
+ * (`/api/v1/global-api-keys`) stays gated.
+ */
+final class ConsoleRouteCollector implements RouteCollectorInterface
+{
+    /**
+     * @var list<string>
+     */
+    private const EXEMPT_PREFIXES = [
+        '/api/health',
+        '/api/v1/config',
+        '/api/v1/auth',
+        '/api/v1/assets',
+        '/api/v1/public/media',
+        '/api/v1/group-api',
+        '/api/v1/global-api',
+        '/api/v1/agent-api',
+        '/api/v1/portal',
+    ];
+
+    public function __construct(private readonly RouteCollectorInterface $inner) {}
+
+    public function addRoute(string $httpMethod, string $route, array $handler, array $middleware = []): void
+    {
+        if (!self::isExempt($route)) {
+            $middleware[] = ConsoleAccessMiddleware::class;
+        }
+
+        $this->inner->addRoute($httpMethod, $route, $handler, $middleware);
+    }
+
+    public function isSpecMode(): bool
+    {
+        return $this->inner->isSpecMode();
+    }
+
+    private static function isExempt(string $route): bool
+    {
+        foreach (self::EXEMPT_PREFIXES as $prefix) {
+            if ($route === $prefix || str_starts_with($route, $prefix . '/')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace Spora\Http;
 
-use Delight\Auth\Role;
 use InvalidArgumentException;
 use JsonException;
 use Spora\Auth\AuthService;
 use Spora\Auth\Exceptions\EmailTakenException;
+use Spora\Auth\UserRole;
 use Spora\Services\UserServiceInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -20,13 +20,6 @@ use Symfony\Component\HttpFoundation\Response;
 final class UserController
 {
     use JsonControllerHelpers;
-    private const ROLE_MAP = [
-        'ADMIN'       => Role::ADMIN,
-        'AUTHOR'      => Role::AUTHOR,
-        'CONSULTANT'  => Role::CONSULTANT,
-        'COORDINATOR' => Role::COORDINATOR,
-        'MODERATOR'   => Role::MODERATOR,
-    ];
 
     private const ERR_USER_NOT_FOUND = 'User not found.';
 
@@ -191,7 +184,7 @@ final class UserController
             return $this->error('VALIDATION_ERROR', 'The field "role" is required.', Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
-        if (!isset(self::ROLE_MAP[strtoupper((string) $body['role'])])) {
+        if (UserRole::bitFor((string) $body['role']) === null) {
             return $this->error('VALIDATION_ERROR', 'Invalid role.', Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
@@ -202,7 +195,7 @@ final class UserController
     {
         $roleName = $role;
 
-        $roleValue = self::ROLE_MAP[strtoupper($roleName)] ?? null;
+        $roleValue = UserRole::bitFor($roleName);
 
         if ($roleValue === null) {
             return $this->error('VALIDATION_ERROR', 'Invalid role.', Response::HTTP_UNPROCESSABLE_ENTITY);

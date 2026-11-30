@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Spora\Auth\UserRole;
 
 /**
  * @property int         $id
@@ -118,6 +119,21 @@ final class User extends Model
     public function isAdmin(): bool
     {
         return $this->hasRole(Role::ADMIN);
+    }
+
+    public function canAccessConsole(): bool
+    {
+        return $this->isAdmin() || $this->hasRole(UserRole::CONSOLE);
+    }
+
+    public function canCreateGroup(): bool
+    {
+        return $this->isAdmin() || $this->hasRole(UserRole::CREATE_GROUP);
+    }
+
+    public function canCreateAgent(): bool
+    {
+        return $this->isAdmin() || $this->hasRole(UserRole::CREATE_AGENT);
     }
 
     /**

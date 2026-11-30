@@ -222,6 +222,7 @@ final class ConfigFactory
             'key_path'                       => 'SPORA_KEY_PATH',
             'allow_registration'             => 'SPORA_ALLOW_REGISTRATION',
             'allow_group_creation'           => 'SPORA_ALLOW_GROUP_CREATION',
+            'allow_agent_creation'           => 'SPORA_ALLOW_AGENT_CREATION',
             'app_env'                        => 'SPORA_APP_ENV',
             'app_name'                       => 'SPORA_APP_NAME',
             'log_level'                      => 'SPORA_LOG_LEVEL',

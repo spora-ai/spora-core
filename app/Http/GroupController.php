@@ -106,6 +106,11 @@ final class GroupController
             return $userId;
         }
 
+        $user = \Spora\Models\User::find((int) $userId);
+        if ($user === null || !$user->canCreateGroup()) {
+            return $this->error('FORBIDDEN', 'Creating groups is not allowed.', Response::HTTP_FORBIDDEN);
+        }
+
         $created = $this->createGroupFromRequest($request);
         if ($created instanceof JsonResponse) {
             return $created;

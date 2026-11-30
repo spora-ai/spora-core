@@ -132,6 +132,11 @@ final class AgentController
     {
         $userId = $this->authService->currentUserId();
 
+        $user = $userId !== null ? \Spora\Models\User::find($userId) : null;
+        if ($user === null || !$user->canCreateAgent()) {
+            return $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN);
+        }
+
         try {
             $body = $this->decodeJson($request);
         } catch (JsonException) {

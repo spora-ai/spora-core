@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Spora\OpenApi;
 
+use Spora\Core\RouteCollectorInterface;
+
 /**
  * Records every `addRoute(...)` call from `RouteDefinitions::register()` instead of building a
  * FastRoute dispatcher.
@@ -13,7 +15,7 @@ namespace Spora\OpenApi;
  * middleware originate here; they never drift from `RouteDefinitions` because we read
  * directly from the same source.
  */
-final class RouteSpecCollector
+final class RouteSpecCollector implements RouteCollectorInterface
 {
     /** @var list<array{method:string, route:string, handler:array{0:string,1:string}, middleware:list<string>}> */
     private array $routes = [];
@@ -45,5 +47,10 @@ final class RouteSpecCollector
             'handler' => [$handler[0], $handler[1]],
             'middleware' => $middleware,
         ];
+    }
+
+    public function isSpecMode(): bool
+    {
+        return true;
     }
 }

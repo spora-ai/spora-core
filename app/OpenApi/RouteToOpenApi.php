@@ -15,6 +15,7 @@ use OpenApi\Annotations\SecurityScheme;
 use OpenApi\Annotations\Server;
 use ReflectionMethod;
 use Spora\Core\Config;
+use Spora\Core\ConsoleRouteCollector;
 use Spora\Core\RouteDefinitions;
 use Spora\Http\Middleware\AdminMiddleware;
 use Spora\Http\Middleware\AgentApiKeyMiddleware;
@@ -46,8 +47,10 @@ final class RouteToOpenApi
         // Pass the resolved config so {@see RouteDefinitions::register()}
         // picks the open variant for routes whose middleware depends on
         // a runtime flag (e.g. POST /api/v1/groups honours
-        // `SPORA_ALLOW_GROUP_CREATION`).
-        RouteDefinitions::register($collector, $config);
+        // `SPORA_ALLOW_GROUP_CREATION`). The decorator keeps the spec's
+        // route list identical to the live one; the gate middleware
+        // contributes no security scheme, so the document is unchanged.
+        RouteDefinitions::register(new ConsoleRouteCollector($collector), $config);
 
         $openapi = new OpenApi([]);
         $openapi->openapi = OpenApi::VERSION_3_0_0;

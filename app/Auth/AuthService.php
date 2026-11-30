@@ -47,6 +47,7 @@ class AuthService
         string $appUrl = '',
         string $appPrefix = '/spora',
         ?LoggerInterface $logger = null,
+        private readonly string $defaultRole = 'console',
     ) {
         $this->emailFlow = new AuthEmailFlow($auth, $appUrl, $appPrefix, $logger);
         $this->roleAdmin = new AuthRoleAdmin($auth);
@@ -82,6 +83,9 @@ class AuthService
             $user = User::where('email', $email)->first();
             if ($user !== null) {
                 $user->name = $displayName;
+                if ($this->defaultRole === 'console') {
+                    $user->roles_mask = ((int) $user->roles_mask) | UserRole::DEFAULT_BUNDLE;
+                }
                 $user->save();
             }
 
