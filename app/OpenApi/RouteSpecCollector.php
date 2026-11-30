@@ -20,6 +20,8 @@ final class RouteSpecCollector implements RouteCollectorInterface
     /** @var list<array{method:string, route:string, handler:array{0:string,1:string}, middleware:list<string>}> */
     private array $routes = [];
 
+    private string $prefix = '';
+
     /**
      * Recorded route table; same shape `RouteDefinitions::register()` wrote.
      *
@@ -36,17 +38,46 @@ final class RouteSpecCollector implements RouteCollectorInterface
      * (that class is `final`), so a build-time invocation of `RouteDefinitions::register()`
      * never touches FastRoute.
      *
-     * @param array{0: string, 1: string} $handler
-     * @param list<string>                 $middleware
+     * @param string|list<string>             $httpMethod one method or several (one entry each)
+     * @param array{0: string, 1: string}     $handler
+     * @param list<string>                    $middleware
      */
-    public function addRoute(string $httpMethod, string $route, array $handler, array $middleware = []): void
+    public function addRoute(string|array $httpMethod, string $route, array $handler, array $middleware = []): void
     {
-        $this->routes[] = [
-            'method' => strtoupper($httpMethod),
-            'route' => $route,
-            'handler' => [$handler[0], $handler[1]],
-            'middleware' => $middleware,
-        ];
+        foreach ((array) $httpMethod as $method) {
+            $this->routes[] = [
+                'method' => strtoupper((string) $method),
+                'route' => $this->prefix . $route,
+                'handler' => [$handler[0], $handler[1]],
+                'middleware' => $middleware,
+            ];
+        }
+    }
+
+    /**
+     * @param array{0: string, 1: string} $handler
+     * @param list<string>                $middleware
+     */
+    public function get(string $route, array $handler, array $middleware = []): void
+    {
+        $this->addRoute('GET', $route, $handler, $middleware);
+    }
+
+    /**
+     * @param array{0: string, 1: string} $handler
+     * @param list<string>                $middleware
+     */
+    public function post(string $route, array $handler, array $middleware = []): void
+    {
+        $this->addRoute('POST', $route, $handler, $middleware);
+    }
+
+    public function addGroup($prefix, callable $callback)
+    {
+        $previous = $this->prefix;
+        $this->prefix .= $prefix;
+        $callback($this);
+        $this->prefix = $previous;
     }
 
     public function isSpecMode(): bool

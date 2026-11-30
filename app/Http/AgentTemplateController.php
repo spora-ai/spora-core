@@ -125,6 +125,8 @@ final class AgentTemplateController
         $userId = $this->auth->currentUserId();
         if ($userId === null) {
             $response = $this->unauthenticated();
+        } elseif ($this->cannotCreateAgent($userId)) {
+            $response = $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN);
         } else {
             $body = $this->decodeJsonOrNull($request);
             if ($body === null) {
@@ -148,6 +150,13 @@ final class AgentTemplateController
         }
 
         return $response;
+    }
+
+    private function cannotCreateAgent(int $userId): bool
+    {
+        $user = \Spora\Models\User::find($userId);
+
+        return $user === null || !$user->canCreateAgent();
     }
 
     /**

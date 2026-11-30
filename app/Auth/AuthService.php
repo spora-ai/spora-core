@@ -80,7 +80,7 @@ class AuthService
 
             $userId = (int) $this->auth->register($email, $password, null, $verifyCallback);
 
-            $user = User::where('email', $email)->first();
+            $user = User::find($userId);
             if ($user !== null) {
                 $user->name = $displayName;
                 if ($this->defaultRole === 'console') {

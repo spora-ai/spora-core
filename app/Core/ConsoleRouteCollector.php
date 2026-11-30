@@ -34,15 +34,50 @@ final class ConsoleRouteCollector implements RouteCollectorInterface
         '/api/v1/portal',
     ];
 
+    private string $prefix = '';
+
     public function __construct(private readonly RouteCollectorInterface $inner) {}
 
-    public function addRoute(string $httpMethod, string $route, array $handler, array $middleware = []): void
+    /**
+     * @param string|list<string> $httpMethod
+     * @param array{0: string, 1: string} $handler
+     * @param list<string> $middleware
+     */
+    public function addRoute(string|array $httpMethod, string $route, array $handler, array $middleware = []): void
     {
+        $route = $this->prefix . $route;
+
         if (!self::isExempt($route)) {
             $middleware[] = ConsoleAccessMiddleware::class;
         }
 
         $this->inner->addRoute($httpMethod, $route, $handler, $middleware);
+    }
+
+    /**
+     * @param array{0: string, 1: string} $handler
+     * @param list<string> $middleware
+     */
+    public function get(string $route, array $handler, array $middleware = []): void
+    {
+        $this->addRoute('GET', $route, $handler, $middleware);
+    }
+
+    /**
+     * @param array{0: string, 1: string} $handler
+     * @param list<string> $middleware
+     */
+    public function post(string $route, array $handler, array $middleware = []): void
+    {
+        $this->addRoute('POST', $route, $handler, $middleware);
+    }
+
+    public function addGroup($prefix, callable $callback)
+    {
+        $previous = $this->prefix;
+        $this->prefix .= $prefix;
+        $callback($this);
+        $this->prefix = $previous;
     }
 
     public function isSpecMode(): bool

@@ -112,16 +112,21 @@ final class GroupController
             return $this->error('FORBIDDEN', 'Creating groups is not allowed.', Response::HTTP_FORBIDDEN);
         }
 
+        return $this->createGroupOrResponse((int) $userId, $request);
+    }
+
+    private function createGroupOrResponse(int $userId, Request $request): JsonResponse
+    {
         $created = $this->createGroupFromRequest($request);
         if ($created instanceof JsonResponse) {
             return $created;
         }
         [$name, $description] = $created;
 
-        $group = $this->groupService->createGroup((int) $userId, $name, $description);
+        $group = $this->groupService->createGroup($userId, $name, $description);
 
         return new JsonResponse(
-            ['data' => ['group' => GroupDetailResource::toArray($group, (int) $userId, $this->principalService, $this->pictureService)]],
+            ['data' => ['group' => GroupDetailResource::toArray($group, $userId, $this->principalService, $this->pictureService)]],
             Response::HTTP_CREATED,
         );
     }

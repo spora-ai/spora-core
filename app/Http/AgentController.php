@@ -137,16 +137,56 @@ final class AgentController
             return $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN);
         }
 
-        try {
-            $body = $this->decodeJson($request);
-        } catch (JsonException) {
-            return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
+        $bodyOrError = $this->decodeJsonOrError($request);
+        if ($bodyOrError instanceof JsonResponse) {
+            return $bodyOrError;
         }
 
-        $name = trim((string) ($body['name'] ?? ''));
-        $principalId = $this->resolvePrincipalIdForCreate($userId, $body);
+        return $this->createAgentFromBody((int) $userId, $bodyOrError);
+    }
 
-        $data = [
+    /**
+     * @return array<string, mixed>|JsonResponse
+     */
+    private function decodeJsonOrError(Request $request): array|JsonResponse
+    {
+        try {
+            return $this->decodeJson($request);
+        } catch (JsonException $e) {
+            return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
+        }
+    }
+
+    private function createAgentFromBody(int $userId, array $body): JsonResponse
+    {
+        $principalId = $this->resolvePrincipalIdForCreate($userId, $body);
+        $name = trim((string) ($body['name'] ?? ''));
+        $data = $this->buildAgentData($name, $body);
+
+        $earlyExit = $this->validateAgentCreation($name, $body, $principalId, $data);
+        if ($earlyExit !== null) {
+            return $earlyExit;
+        }
+
+        try {
+            $agent = $this->agentService->createAgent($userId, $data, $principalId);
+
+            return new JsonResponse(
+                ['data' => ['agent' => AgentResource::toArray($agent, $this->agentResourceContext($agent))]],
+                Response::HTTP_CREATED,
+            );
+        } catch (EffortValidationException $e) {
+            return $this->unprocessable($e->errorCode(), $e->getMessage());
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array<string, mixed>
+     */
+    private function buildAgentData(string $name, array $body): array
+    {
+        return [
             'name'          => $name,
             'description'   => trim((string) ($body['description'] ?? '')) ?: null,
             'system_prompt' => trim((string) ($body['system_prompt'] ?? '')) ?: null,
@@ -176,7 +216,14 @@ final class AgentController
             // immediately rather than waiting for a PATCH.
             'voice_message_retention_count' => (int) ($body['voice_message_retention_count'] ?? 5),
         ];
+    }
 
+    /**
+     * @param array<string, mixed> $body
+     * @param array<string, mixed> $data
+     */
+    private function validateAgentCreation(string $name, array $body, ?int $principalId, array $data): ?JsonResponse
+    {
         $capRefusal = null;
         if (array_key_exists('max_steps', $body)) {
             try {
@@ -186,28 +233,11 @@ final class AgentController
             }
         }
 
-        $earlyExit = ($name === ''
+        return ($name === ''
                 ? $this->error('VALIDATION_ERROR', 'name is required.', Response::HTTP_UNPROCESSABLE_ENTITY)
                 : null)
             ?? $capRefusal
             ?? $this->validateProviderConfigReferences($principalId, $data);
-        if ($earlyExit !== null) {
-            return $earlyExit;
-        }
-
-        $response = null;
-
-        try {
-            $agent = $this->agentService->createAgent($userId, $data, $principalId);
-            $response = new JsonResponse(
-                ['data' => ['agent' => AgentResource::toArray($agent, $this->agentResourceContext($agent))]],
-                Response::HTTP_CREATED,
-            );
-        } catch (EffortValidationException $e) {
-            $response = $this->unprocessable($e->errorCode(), $e->getMessage());
-        }
-
-        return $response;
     }
 
     /**

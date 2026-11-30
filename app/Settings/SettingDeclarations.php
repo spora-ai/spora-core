@@ -207,7 +207,7 @@ final class SettingDeclarations
                 type: SettingDefinition::TYPE_TOGGLE,
                 default: true,
                 section: 'access',
-                description: 'When on, any signed-in user may create an agent. Turn it off to keep creation admin-only; editing and deleting stay admin-only either way.',
+                description: 'When on, a signed-in user with the CREATE_AGENT permission (or ADMIN) may create an agent. Turn it off to keep creation admin-only; editing and deleting stay admin-only either way.',
             ),
             new SettingDefinition(
                 key: 'SPORA_NOTIFICATIONS_EMAIL_ENABLED',

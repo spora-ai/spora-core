@@ -65,7 +65,9 @@ function consoleGateGated(array $routes, string $method, string $path): bool
 {
     $middleware = consoleGateMiddleware($routes, $method, $path);
 
-    return $middleware !== null && in_array(ConsoleAccessMiddleware::class, $middleware, true);
+    expect($middleware)->not->toBeNull();
+
+    return in_array(ConsoleAccessMiddleware::class, (array) $middleware, true);
 }
 
 function consoleGateGroupController(): array

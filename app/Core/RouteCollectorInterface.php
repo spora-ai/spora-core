@@ -15,10 +15,25 @@ namespace Spora\Core;
 interface RouteCollectorInterface
 {
     /**
+     * @param string|list<string> $httpMethod one method or several (registers each)
      * @param array{0: string, 1: string} $handler
      * @param list<string> $middleware
      */
-    public function addRoute(string $httpMethod, string $route, array $handler, array $middleware = []): void;
+    public function addRoute(string|array $httpMethod, string $route, array $handler, array $middleware = []): void;
+
+    /**
+     * @param array{0: string, 1: string} $handler
+     * @param list<string> $middleware
+     */
+    public function get(string $route, array $handler, array $middleware = []): void;
+
+    /**
+     * @param array{0: string, 1: string} $handler
+     * @param list<string> $middleware
+     */
+    public function post(string $route, array $handler, array $middleware = []): void;
+
+    public function addGroup($prefix, callable $callback);
 
     /**
      * Whether registrations are being recorded for spec generation

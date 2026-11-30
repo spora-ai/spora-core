@@ -16,6 +16,16 @@ final class MiddlewareRouteCollector extends RouteCollector implements RouteColl
         parent::addRoute($httpMethod, $route, ['handler' => $handler, 'middleware' => $middleware]);
     }
 
+    public function get($route, $handler, array $middleware = []): void
+    {
+        $this->addRoute('GET', $route, $handler, $middleware);
+    }
+
+    public function post($route, $handler, array $middleware = []): void
+    {
+        $this->addRoute('POST', $route, $handler, $middleware);
+    }
+
     public function isSpecMode(): bool
     {
         return false;

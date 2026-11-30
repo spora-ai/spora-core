@@ -29,6 +29,7 @@ describe('ConsoleAccessMiddleware', function (): void {
     it('mode=all lets any signed-in user through, even without any role', function (): void {
         $auth = bootAuthLayer();
         $userId = $auth->register('cg-all@example.com', 'Password1!', 'All');
+        Spora\Models\User::where('id', $userId)->update(['roles_mask' => 0]);
         simulateLoggedInSession($userId, 'cg-all@example.com');
 
         $called = false;
