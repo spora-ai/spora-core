@@ -9,8 +9,9 @@ use Delight\Auth\Role;
 /**
  * Single map of every role a user can hold.
  *
- * The first five are delight-im's; the last three are Spora's own bits
- * (`delight-im/auth` reserves 2^22…2^29, so 2^22 and above are free).
+ * The non-CONSOLE five are delight-im's; the last three are Spora's own bits
+ * (delight-im uses 2^0…2^21, so 2^22 was the first free bit; a future
+ * delight release claiming it would collide here).
  * A role present in only one map is a role the console can display but
  * the API cannot grant — that is the failure this class prevents.
  */

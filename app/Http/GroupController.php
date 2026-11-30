@@ -95,7 +95,8 @@ final class GroupController
     /**
      * POST /api/v1/groups
      *
-     * Admin-only via middleware. The service inserts the creator as
+     * Create holds the CREATE_GROUP bit (or ADMIN); the global kill-switch
+     * can make the route admin-only. The service inserts the creator as
      * `role: owner` and materialises the group-principal in the same
      * transaction.
      */

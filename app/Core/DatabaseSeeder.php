@@ -8,6 +8,7 @@ use Delight\Auth\Role;
 use RuntimeException;
 use Spora\AgentTemplates\AgentTemplateImporter;
 use Spora\Auth\AuthService;
+use Spora\Auth\UserRole;
 use Spora\Models\User;
 use Spora\Services\Mail\MailTemplateSyncService;
 use Spora\Services\PrincipalResolver;
@@ -63,7 +64,7 @@ final class DatabaseSeeder
             $password = self::generatePassword();
             $userId = $this->authService->register('admin@spora.local', $password, 'Admin', true);
             User::where('id', $userId)->update([
-                'roles_mask' => Role::ADMIN,
+                'roles_mask' => Role::ADMIN | UserRole::DEFAULT_BUNDLE,
                 'status'     => 1,
             ]);
             echo "Created Admin User: admin@spora.local / {$password}\n";

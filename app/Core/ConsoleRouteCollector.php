@@ -13,7 +13,9 @@ use Spora\Http\Middleware\ConsoleAccessMiddleware;
  * The exempt list is matched on segment boundaries, so a bearer
  * surface (`/api/v1/group-api/...`) stays reachable while a console
  * route that merely starts with the same characters
- * (`/api/v1/global-api-keys`) stays gated.
+ * (`/api/v1/global-api-keys`) stays gated. Assets stay reachable for
+ * ownership-checked reads, and `/api/v1/portal` is reserved for the
+ * Phase 2 customer surface.
  */
 final class ConsoleRouteCollector implements RouteCollectorInterface
 {
