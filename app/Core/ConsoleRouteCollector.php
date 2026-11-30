@@ -17,7 +17,7 @@ use Spora\Http\Middleware\ConsoleAccessMiddleware;
  * ownership-checked reads, and `/api/v1/portal` is reserved for the
  * Phase 2 customer surface.
  */
-final class ConsoleRouteCollector implements RouteCollectorInterface
+final class ConsoleRouteCollector extends AbstractPrefixRouteCollector
 {
     /**
      * @var list<string>
@@ -34,8 +34,6 @@ final class ConsoleRouteCollector implements RouteCollectorInterface
         '/api/v1/portal',
     ];
 
-    private string $prefix = '';
-
     public function __construct(private readonly RouteCollectorInterface $inner) {}
 
     /**
@@ -45,39 +43,13 @@ final class ConsoleRouteCollector implements RouteCollectorInterface
      */
     public function addRoute(string|array $httpMethod, string $route, array $handler, array $middleware = []): void
     {
-        $route = $this->prefix . $route;
+        $route = $this->prefix() . $route;
 
         if (!self::isExempt($route)) {
             $middleware[] = ConsoleAccessMiddleware::class;
         }
 
         $this->inner->addRoute($httpMethod, $route, $handler, $middleware);
-    }
-
-    /**
-     * @param array{0: string, 1: string} $handler
-     * @param list<string> $middleware
-     */
-    public function get(string $route, array $handler, array $middleware = []): void
-    {
-        $this->addRoute('GET', $route, $handler, $middleware);
-    }
-
-    /**
-     * @param array{0: string, 1: string} $handler
-     * @param list<string> $middleware
-     */
-    public function post(string $route, array $handler, array $middleware = []): void
-    {
-        $this->addRoute('POST', $route, $handler, $middleware);
-    }
-
-    public function addGroup($prefix, callable $callback)
-    {
-        $previous = $this->prefix;
-        $this->prefix .= $prefix;
-        $callback($this);
-        $this->prefix = $previous;
     }
 
     public function isSpecMode(): bool
