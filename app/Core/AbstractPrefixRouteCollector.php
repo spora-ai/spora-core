@@ -39,8 +39,11 @@ abstract class AbstractPrefixRouteCollector implements RouteCollectorInterface
     {
         $previous = $this->prefix;
         $this->prefix .= $prefix;
-        $callback($this);
-        $this->prefix = $previous;
+        try {
+            $callback($this);
+        } finally {
+            $this->prefix = $previous;
+        }
     }
 
     protected function prefix(): string
