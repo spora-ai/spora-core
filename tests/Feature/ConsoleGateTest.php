@@ -257,6 +257,35 @@ describe('creation permission bits', function (): void {
         expect($response->getStatusCode())->toBe(403);
     });
 
+    it('a personal-bit holder still creates a personal agent', function (): void {
+        [$controller, $auth] = consoleGateAgentController();
+        $userId = $auth->register('cg-ck-bit-personal@example.com', 'Password1!', 'B');
+        Spora\Models\User::where('id', $userId)->update(['roles_mask' => UserRole::CREATE_AGENT]);
+        simulateLoggedInSession($userId, 'cg-ck-bit-personal@example.com');
+
+        // Empty name reaches validation (422), proving the personal gate passed.
+        $response = $controller->store(jsonRequest('POST', '/api/v1/agents', []));
+
+        expect($response->getStatusCode())->toBe(422);
+    });
+
+    it('a group owner without the personal bit passes the group creation gate', function (): void {
+        $principalService = new Spora\Services\PrincipalService(new Spora\Services\PrincipalResolver());
+        [$controller, $auth] = consoleGateFullAgentController();
+        $userId = $auth->register('cg-ck-owner-nobit@example.com', 'Password1!', 'O');
+        Spora\Models\User::where('id', $userId)->update(['roles_mask' => UserRole::CONSOLE]);
+        simulateLoggedInSession($userId, 'cg-ck-owner-nobit@example.com');
+
+        $groupService = new Spora\Services\GroupService($principalService);
+        $groupId = (int) $groupService->createGroup($userId, 'Owned', null)->id;
+        $principalId = (int) $principalService->principalForGroup($groupId)->id;
+
+        // Empty name reaches validation (422), proving the gate passed.
+        $response = $controller->store(jsonRequest('POST', '/api/v1/agents', ['principal_id' => $principalId]));
+
+        expect($response->getStatusCode())->toBe(422);
+    });
+
     it('a holder of CREATE_GROUP passes the group creation gate', function (): void {
         [$controller, $auth] = consoleGateGroupController();
         $userId = $auth->register('cg-ck-group-on@example.com', 'Password1!', 'G');
