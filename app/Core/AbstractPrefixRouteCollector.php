@@ -15,25 +15,11 @@ namespace Spora\Core;
  */
 abstract class AbstractPrefixRouteCollector implements RouteCollectorInterface
 {
+    use RouteCollectorShortcuts;
+
     private string $prefix = '';
 
-    /**
-     * @param array{0: string, 1: string} $handler
-     * @param list<string> $middleware
-     */
-    public function get(string $route, array $handler, array $middleware = []): void
-    {
-        $this->addRoute('GET', $route, $handler, $middleware);
-    }
 
-    /**
-     * @param array{0: string, 1: string} $handler
-     * @param list<string> $middleware
-     */
-    public function post(string $route, array $handler, array $middleware = []): void
-    {
-        $this->addRoute('POST', $route, $handler, $middleware);
-    }
 
     public function addGroup($prefix, callable $callback)
     {

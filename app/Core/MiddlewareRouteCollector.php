@@ -11,19 +11,11 @@ use FastRoute\RouteCollector;
  */
 final class MiddlewareRouteCollector extends RouteCollector implements RouteCollectorInterface
 {
+    use RouteCollectorShortcuts;
+
     public function addRoute($httpMethod, $route, $handler, array $middleware = []): void
     {
         parent::addRoute($httpMethod, $route, ['handler' => $handler, 'middleware' => $middleware]);
-    }
-
-    public function get($route, $handler, array $middleware = []): void
-    {
-        $this->addRoute('GET', $route, $handler, $middleware);
-    }
-
-    public function post($route, $handler, array $middleware = []): void
-    {
-        $this->addRoute('POST', $route, $handler, $middleware);
     }
 
     public function isSpecMode(): bool
