@@ -123,40 +123,61 @@ final class AgentTemplateController
         $response = null;
 
         $userId = $this->auth->currentUserId();
+        $body = $userId !== null ? $this->decodeJsonOrNull($request) : null;
         if ($userId === null) {
             $response = $this->unauthenticated();
-        } elseif ($this->cannotCreateAgent($userId)) {
+        } elseif ($body === null) {
+            $response = $this->invalidJson();
+        } elseif ($this->cannotCreateAgent($userId, $body)) {
             $response = $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN);
         } else {
-            $body = $this->decodeJsonOrNull($request);
-            if ($body === null) {
-                $response = $this->invalidJson();
-            } else {
-                // `principal_id` is API-level metadata used to attribute
-                // the imported agent to a group. It is not part of the
-                // template schema, so the validator would (correctly)
-                // reject it under UNKNOWN_TOP_LEVEL_KEY. Pull it off
-                // before validation so the template body arrives at
-                // validator + importer as a clean template payload.
-                $resolvedPrincipalId = $this->resolvePrincipalIdForImport($userId, $body);
-                $templateBody = $body;
-                unset($templateBody['principal_id']);
+            // `principal_id` is API-level metadata used to attribute
+            // the imported agent to a group. It is not part of the
+            // template schema, so the validator would (correctly)
+            // reject it under UNKNOWN_TOP_LEVEL_KEY. Pull it off
+            // before validation so the template body arrives at
+            // validator + importer as a clean template payload.
+            $resolvedPrincipalId = $this->resolvePrincipalIdForImport($userId, $body);
+            $templateBody = $body;
+            unset($templateBody['principal_id']);
 
-                $validation = $this->validator->validate($templateBody);
-                $response = $validation->isValid()
-                    ? $this->buildImportSuccess($userId, $templateBody, $resolvedPrincipalId)
-                    : $this->buildImportValidationError($validation);
-            }
+            $validation = $this->validator->validate($templateBody);
+            $response = $validation->isValid()
+                ? $this->buildImportSuccess($userId, $templateBody, $resolvedPrincipalId)
+                : $this->buildImportValidationError($validation);
         }
 
         return $response;
     }
 
-    private function cannotCreateAgent(int $userId): bool
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function cannotCreateAgent(int $userId, array $body): bool
     {
         $user = \Spora\Models\User::find($userId);
+        if ($user === null) {
+            return true;
+        }
+        if ($user->isAdmin()) {
+            return false;
+        }
 
-        return $user === null || !$user->canCreateAgent();
+        $resolvedPrincipalId = $this->resolvePrincipalIdForImport($userId, $body);
+        $principal = $resolvedPrincipalId !== null ? \Spora\Models\Principal::find($resolvedPrincipalId) : null;
+        if ($principal === null || $principal->type === \Spora\Models\Principal::TYPE_USER) {
+            return !$user->canCreateAgent();
+        }
+
+        if ($resolvedPrincipalId !== null && $this->principalService !== null) {
+            if ($this->principalService->callerControlsPrincipal($userId, $resolvedPrincipalId)) {
+                return false;
+            }
+
+            return !$this->principalService->memberMayCreateInGroup($userId, $principal);
+        }
+
+        return true;
     }
 
     /**

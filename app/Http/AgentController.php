@@ -130,17 +130,52 @@ final class AgentController
     {
         $userId = $this->authService->currentUserId();
 
-        $user = $userId !== null ? \Spora\Models\User::find($userId) : null;
-        if ($user === null || !$user->canCreateAgent()) {
-            return $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN);
+        if ($userId === null) {
+            return $this->error('UNAUTHENTICATED', 'Authentication required.', Response::HTTP_UNAUTHORIZED);
         }
 
-        $bodyOrError = $this->decodeBodyOrError($request);
+        $bodyOrError = $this->safeDecodeJson($request);
         if ($bodyOrError instanceof JsonResponse) {
             return $bodyOrError;
         }
 
         return $this->createAgentFromBody((int) $userId, $bodyOrError);
+    }
+
+    /**
+     * Whether this caller may create an agent owned by the given principal.
+     *
+     * Personal agents gate on the user's CREATE_AGENT bit (or ADMIN). Group
+     * agents gate on membership: owner/admin always, ordinary members only
+     * when the group has opted in. Non-members never reach either path.
+     */
+    private function mayCreateAgent(int $userId, ?int $principalId): bool
+    {
+        $user = \Spora\Models\User::find($userId);
+        if ($user === null) {
+            return false;
+        }
+        if ($user->isAdmin()) {
+            return true;
+        }
+
+        $principal = $principalId !== null ? \Spora\Models\Principal::find($principalId) : null;
+        if ($principal === null || $principal->type === \Spora\Models\Principal::TYPE_USER) {
+            return $user->canCreateAgent();
+        }
+
+        if ($principalId !== null && $this->principalService !== null) {
+            if ($this->principalService->callerControlsPrincipal($userId, $principalId)) {
+                return true;
+            }
+
+            return $this->principalService->memberMayCreateInGroup(
+                $userId,
+                \Spora\Models\Principal::find($principalId) ?? $principal,
+            );
+        }
+
+        return false;
     }
 
     private function createAgentFromBody(int $userId, array $body): JsonResponse
@@ -150,7 +185,9 @@ final class AgentController
 
         $validator = new AgentCreationValidator($this->stepCap);
         $data = $validator->buildData($name, $body);
-        $earlyExit = $validator->validate($name, $body, $principalId, $data);
+        $earlyExit = $this->mayCreateAgent($userId, $principalId)
+            ? $validator->validate($name, $body, $principalId, $data)
+            : $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN);
         if ($earlyExit !== null) {
             return $earlyExit;
         }
@@ -195,6 +232,14 @@ final class AgentController
             || $this->principalService->callerControlsPrincipal($userId, $requested)) {
             return $requested;
         }
+        // An ordinary member may address the group principal when the group
+        // lets members create agents; the creation gate re-checks the same
+        // condition before anything is created.
+        $principal = \Spora\Models\Principal::find($requested);
+        if ($principal !== null && $principal->type === \Spora\Models\Principal::TYPE_GROUP
+            && $this->principalService->memberMayCreateInGroup($userId, $principal)) {
+            return $requested;
+        }
         return (int) $this->principalService->ensureUserPrincipal($userId)->id;
     }
 
@@ -223,7 +268,7 @@ final class AgentController
         $userId = $this->authService->currentUserId();
         $agentId = (int) $request->attributes->get('id', 0);
 
-        $bodyOrError = $this->decodeBodyOrError($request);
+        $bodyOrError = $this->safeDecodeJson($request);
         if ($bodyOrError instanceof JsonResponse) {
             return $bodyOrError;
         }
@@ -401,15 +446,6 @@ final class AgentController
      *
      * @return array<string, mixed>|JsonResponse
      */
-    private function decodeBodyOrError(Request $request): array|JsonResponse
-    {
-        try {
-            return $this->decodeJson($request);
-        } catch (JsonException) {
-            return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
-        }
-    }
-
     /**
      * DELETE /api/v1/agents/{id}
      */

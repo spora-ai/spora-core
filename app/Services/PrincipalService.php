@@ -175,6 +175,28 @@ final class PrincipalService
      * is `admin`/`owner` of the underlying group. Global admin (system-level)
      * is delegated upstream.
      */
+    /**
+     * Whether the caller is an ordinary member of the principal's group
+     * and the group lets members create agents. Owner/admin membership
+     * is handled by {@see callerControlsPrincipal()}; this is the opt-in
+     * path below it.
+     */
+    public function memberMayCreateInGroup(int $callerUserId, \Spora\Models\Principal $principal): bool
+    {
+        if ($principal->group_id === null) {
+            return false;
+        }
+
+        $group = \Spora\Models\Group::find((int) $principal->group_id);
+
+        return $group !== null
+            && $group->allow_member_agent_creation
+            && Capsule::table('group_memberships')
+                ->where('group_id', $group->id)
+                ->where('user_id', $callerUserId)
+                ->exists();
+    }
+
     public function callerControlsPrincipal(int $callerUserId, int $principalId): bool
     {
         $principal = Principal::find($principalId);

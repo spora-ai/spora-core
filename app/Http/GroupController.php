@@ -437,6 +437,12 @@ final class GroupController
             $information = $body['information'] === null ? null : trim($body['information']);
             $update['information'] = ($information === '') ? null : $information;
         }
+        if (array_key_exists('allow_member_agent_creation', $body)) {
+            if (!is_bool($body['allow_member_agent_creation'])) {
+                return $this->unprocessable('VALIDATION_ERROR', 'allow_member_agent_creation must be a boolean.');
+            }
+            $update['allow_member_agent_creation'] = $body['allow_member_agent_creation'] ? 1 : 0;
+        }
 
         $picturePayload = $this->validateProfilePicturePayload($body);
         if ($picturePayload instanceof JsonResponse) {

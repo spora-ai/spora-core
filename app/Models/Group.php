@@ -33,7 +33,10 @@ final class Group extends Model
     protected $table = 'groups';
 
     /** @var list<string> */
-    protected $fillable = ['name', 'description', 'information', 'created_by_user_id'];
+    protected $fillable = ['name', 'description', 'information', 'allow_member_agent_creation', 'created_by_user_id'];
+
+    /** @var array<string, string> */
+    protected $casts = ['allow_member_agent_creation' => 'boolean'];
 
     public function memberships(): HasMany
     {
