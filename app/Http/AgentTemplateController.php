@@ -156,28 +156,15 @@ final class AgentTemplateController
     private function cannotCreateAgent(int $userId, array $body): bool
     {
         $user = \Spora\Models\User::find($userId);
-        if ($user === null) {
-            return true;
-        }
-        if ($user->isAdmin()) {
-            return false;
-        }
-
         $resolvedPrincipalId = $this->resolvePrincipalIdForImport($userId, $body);
         $principal = $resolvedPrincipalId !== null ? \Spora\Models\Principal::find($resolvedPrincipalId) : null;
-        if ($principal === null || $principal->type === \Spora\Models\Principal::TYPE_USER) {
-            return !$user->canCreateAgent();
-        }
 
-        if ($this->principalService !== null) {
-            if ($this->principalService->callerControlsPrincipal($userId, (int) $resolvedPrincipalId)) {
-                return false;
-            }
-
-            return !$this->principalService->memberMayCreateInGroup($userId, $principal);
-        }
-
-        return true;
+        return !($user !== null && ($user->isAdmin()
+            || ($principal === null || $principal->type === \Spora\Models\Principal::TYPE_USER
+                ? $user->canCreateAgent()
+                : $this->principalService !== null
+                    && ($this->principalService->callerControlsPrincipal($userId, (int) $principal->id)
+                        || $this->principalService->memberMayCreateInGroup($userId, $principal)))));
     }
 
     /**

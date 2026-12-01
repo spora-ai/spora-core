@@ -150,30 +150,14 @@ final class AgentController
     private function mayCreateAgent(int $userId, ?int $principalId): bool
     {
         $user = \Spora\Models\User::find($userId);
-        if ($user === null) {
-            return false;
-        }
-        if ($user->isAdmin()) {
-            return true;
-        }
-
         $principal = $principalId !== null ? \Spora\Models\Principal::find($principalId) : null;
-        if ($principal === null || $principal->type === \Spora\Models\Principal::TYPE_USER) {
-            return $user->canCreateAgent();
-        }
 
-        if ($this->principalService !== null) {
-            if ($this->principalService->callerControlsPrincipal($userId, (int) $principalId)) {
-                return true;
-            }
-
-            return $this->principalService->memberMayCreateInGroup(
-                $userId,
-                $principal,
-            );
-        }
-
-        return false;
+        return $user !== null && ($user->isAdmin()
+            || ($principal === null || $principal->type === \Spora\Models\Principal::TYPE_USER
+                ? $user->canCreateAgent()
+                : $this->principalService !== null
+                    && ($this->principalService->callerControlsPrincipal($userId, (int) $principal->id)
+                        || $this->principalService->memberMayCreateInGroup($userId, $principal))));
     }
 
     private function createAgentFromBody(int $userId, array $body): JsonResponse

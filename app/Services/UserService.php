@@ -75,17 +75,7 @@ final class UserService implements UserServiceInterface
         }
 
         if (array_key_exists('email', $data)) {
-            $email = trim((string) $data['email']);
-            if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-                throw new InvalidArgumentException('The provided email address is invalid.');
-            }
-            if ($email !== (string) $user->email) {
-                $taken = User::where('email', $email)->where('id', '!=', $userId)->exists();
-                if ($taken) {
-                    throw new EmailTakenException('A user with that email address already exists.');
-                }
-                $user->email = $email;
-            }
+            $this->applyEmailChange($user, (string) $data['email']);
         }
 
         if (array_key_exists('username', $data)) {
@@ -96,6 +86,43 @@ final class UserService implements UserServiceInterface
             $user->name = $data['name'] !== '' ? (string) $data['name'] : null;
         }
 
+        $this->applyStatusChanges($user, $data);
+
+        try {
+            $user->save();
+        } catch (\Illuminate\Database\QueryException $e) {
+            // A concurrent email change can pass the pre-check above and hit
+            // the users.email unique index instead, which the controller maps
+            // to the same 409.
+            if (self::isEmailUniqueViolation($e)) {
+                throw new EmailTakenException('A user with that email address already exists.');
+            }
+            throw $e;
+        }
+
+        return ['user' => $this->serializeUser($user)];
+    }
+
+    private function applyEmailChange(User $user, string $email): void
+    {
+        $email = trim($email);
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            throw new InvalidArgumentException('The provided email address is invalid.');
+        }
+        if ($email === (string) $user->email) {
+            return;
+        }
+        if (User::where('email', $email)->where('id', '!=', $user->id)->exists()) {
+            throw new EmailTakenException('A user with that email address already exists.');
+        }
+        $user->email = $email;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function applyStatusChanges(User $user, array $data): void
+    {
         if (array_key_exists('suspended', $data)) {
             // The account state lives in `status`; the auth library keeps
             // `force_logout` as the revocation counter it compares against
@@ -111,10 +138,16 @@ final class UserService implements UserServiceInterface
         if (array_key_exists('verified', $data)) {
             $user->verified = $data['verified'] ? 1 : 0;
         }
+    }
 
-        $user->save();
+    private static function isEmailUniqueViolation(\Illuminate\Database\QueryException $e): bool
+    {
+        $message = strtolower($e->getMessage());
+        if (!str_contains($message, 'email') || (!str_contains($message, 'unique') && !str_contains($message, 'duplicate'))) {
+            return false;
+        }
 
-        return ['user' => $this->serializeUser($user)];
+        return str_contains($message, 'users.email') || str_contains($message, "unique constraint failed");
     }
 
     public function deleteUser(int $userId): bool

@@ -94,18 +94,23 @@ final class UserController
 
     public function update(Request $request, int $id): JsonResponse
     {
-        try {
-            $body = $this->decodeJson($request);
-        } catch (JsonException) {
-            return $this->error('INVALID_JSON', self::ERR_INVALID_JSON, Response::HTTP_BAD_REQUEST);
+        $body = $this->decodeBodyOrFail($request);
+        if ($body instanceof JsonResponse) {
+            return $body;
         }
 
+        return $this->respondToUpdate($id, $body);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function respondToUpdate(int $id, array $body): JsonResponse
+    {
         try {
             $result = $this->userService->updateUser($id, $body);
-        } catch (EmailTakenException) {
-            return $this->error('EMAIL_TAKEN', 'A user with that email address already exists.', Response::HTTP_CONFLICT);
-        } catch (InvalidArgumentException $e) {
-            return $this->error('VALIDATION_ERROR', $e->getMessage(), Response::HTTP_UNPROCESSABLE_ENTITY);
+        } catch (EmailTakenException|InvalidArgumentException $e) {
+            return $this->emailUpdateError($e);
         }
 
         if ($result === null) {
@@ -113,6 +118,13 @@ final class UserController
         }
 
         return new JsonResponse(['data' => $result], Response::HTTP_OK);
+    }
+
+    private function emailUpdateError(EmailTakenException|InvalidArgumentException $e): JsonResponse
+    {
+        return $e instanceof EmailTakenException
+            ? $this->error('EMAIL_TAKEN', 'A user with that email address already exists.', Response::HTTP_CONFLICT)
+            : $this->error('VALIDATION_ERROR', $e->getMessage(), Response::HTTP_UNPROCESSABLE_ENTITY);
     }
 
     public function destroy(int $id): JsonResponse
