@@ -124,11 +124,18 @@ final class AgentTemplateController
 
         $userId = $this->auth->currentUserId();
         $body = $userId !== null ? $this->decodeJsonOrNull($request) : null;
+        // Resolve the principal once: the permission check and the write
+        // must see the same target, or a concurrent membership change
+        // could let the check pass for a group while the write lands on
+        // the caller's personal principal.
+        $resolvedPrincipalId = $userId !== null && $body !== null
+            ? $this->resolvePrincipalIdForImport($userId, $body)
+            : null;
         if ($userId === null) {
             $response = $this->unauthenticated();
         } elseif ($body === null) {
             $response = $this->invalidJson();
-        } elseif ($this->cannotCreateAgent($userId, $body)) {
+        } elseif ($this->cannotCreateAgent($userId, $resolvedPrincipalId)) {
             $response = $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN);
         } else {
             // `principal_id` is API-level metadata used to attribute
@@ -137,7 +144,6 @@ final class AgentTemplateController
             // reject it under UNKNOWN_TOP_LEVEL_KEY. Pull it off
             // before validation so the template body arrives at
             // validator + importer as a clean template payload.
-            $resolvedPrincipalId = $this->resolvePrincipalIdForImport($userId, $body);
             $templateBody = $body;
             unset($templateBody['principal_id']);
 
@@ -150,13 +156,9 @@ final class AgentTemplateController
         return $response;
     }
 
-    /**
-     * @param array<string, mixed> $body
-     */
-    private function cannotCreateAgent(int $userId, array $body): bool
+    private function cannotCreateAgent(int $userId, ?int $resolvedPrincipalId): bool
     {
         $user = \Spora\Models\User::find($userId);
-        $resolvedPrincipalId = $this->resolvePrincipalIdForImport($userId, $body);
         $principal = $resolvedPrincipalId !== null ? \Spora\Models\Principal::find($resolvedPrincipalId) : null;
 
         return !($user !== null && ($user->isAdmin()

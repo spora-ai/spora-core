@@ -147,7 +147,7 @@ final class UserService implements UserServiceInterface
             return false;
         }
 
-        return str_contains($message, 'users.email') || str_contains($message, "unique constraint failed");
+        return str_contains($message, 'users.email') || str_contains($message, 'users_email_unique') || str_contains($message, "unique constraint failed");
     }
 
     public function deleteUser(int $userId): bool
