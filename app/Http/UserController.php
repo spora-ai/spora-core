@@ -100,7 +100,13 @@ final class UserController
             return $this->error('INVALID_JSON', self::ERR_INVALID_JSON, Response::HTTP_BAD_REQUEST);
         }
 
-        $result = $this->userService->updateUser($id, $body);
+        try {
+            $result = $this->userService->updateUser($id, $body);
+        } catch (EmailTakenException) {
+            return $this->error('EMAIL_TAKEN', 'A user with that email address already exists.', Response::HTTP_CONFLICT);
+        } catch (InvalidArgumentException $e) {
+            return $this->error('VALIDATION_ERROR', $e->getMessage(), Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
 
         if ($result === null) {
             return $this->error('NOT_FOUND', self::ERR_USER_NOT_FOUND, Response::HTTP_NOT_FOUND);
