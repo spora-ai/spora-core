@@ -24,6 +24,26 @@ function runtimeFlagsAsShipped(): Config
     ));
 }
 
+test('index() returns allow_agent_creation true when nothing overrides the registry default', function (): void {
+    $controller = new ConfigController(runtimeFlagsAsShipped());
+
+    $response = $controller->index();
+
+    expect($response->getStatusCode())->toBe(200);
+    $body = json_decode($response->getContent(), true);
+    expect($body['allow_agent_creation'])->toBeTrue();
+});
+
+test('index() returns allow_agent_creation false when config sets it to false', function (): void {
+    $controller = new ConfigController(new Config(['SPORA_ALLOW_AGENT_CREATION' => false]));
+
+    $response = $controller->index();
+
+    expect($response->getStatusCode())->toBe(200);
+    $body = json_decode($response->getContent(), true);
+    expect($body['allow_agent_creation'])->toBeFalse();
+});
+
 test('index() returns allow_registration true when nothing overrides the registry default', function (): void {
     $controller = new ConfigController(runtimeFlagsAsShipped());
 

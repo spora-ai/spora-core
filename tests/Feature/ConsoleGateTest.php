@@ -314,6 +314,20 @@ describe('creation kill-switches', function (): void {
         expect($middleware)->not->toContain(AdminMiddleware::class);
     });
 
+    it('POST /api/v1/agent-templates/import requires AdminMiddleware when SPORA_ALLOW_AGENT_CREATION is off', function (): void {
+        $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_AGENT_CREATION' => false]));
+
+        $middleware = consoleGateMiddleware($routes, 'POST', '/api/v1/agent-templates/import');
+        expect($middleware)->toContain(AdminMiddleware::class);
+    });
+
+    it('POST /api/v1/agent-templates/import carries no AdminMiddleware when SPORA_ALLOW_AGENT_CREATION is on', function (): void {
+        $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_AGENT_CREATION' => true]));
+
+        $middleware = consoleGateMiddleware($routes, 'POST', '/api/v1/agent-templates/import');
+        expect($middleware)->not->toContain(AdminMiddleware::class);
+    });
+
     it('POST /groups requires AdminMiddleware when SPORA_ALLOW_GROUP_CREATION is off', function (): void {
         $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_GROUP_CREATION' => false]));
 
