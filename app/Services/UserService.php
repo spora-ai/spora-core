@@ -6,6 +6,7 @@ namespace Spora\Services;
 
 use Delight\Auth\Status;
 use Illuminate\Support\Carbon;
+use InvalidArgumentException;
 use Spora\Auth\Exceptions\EmailTakenException;
 use Spora\Auth\UserRole;
 use Spora\Models\Principal;
@@ -76,7 +77,7 @@ final class UserService implements UserServiceInterface
         if (array_key_exists('email', $data)) {
             $email = trim((string) $data['email']);
             if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-                throw new \InvalidArgumentException('The provided email address is invalid.');
+                throw new InvalidArgumentException('The provided email address is invalid.');
             }
             if ($email !== (string) $user->email) {
                 $taken = User::where('email', $email)->where('id', '!=', $userId)->exists();
