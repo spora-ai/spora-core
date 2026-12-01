@@ -508,6 +508,7 @@
   "Console access required.": "Konsolenzugriff erforderlich.",
   "Console — new users can open the console and create groups and agents": "Konsole — neue Benutzer können die Konsole öffnen und Gruppen und Agenten erstellen",
   "Creating agents is not allowed.": "Agenten erstellen ist nicht erlaubt.",
+  "allow_member_agent_creation must be a boolean.": "allow_member_agent_creation muss ein boolescher Wert sein.",
   "Creating groups is not allowed.": "Gruppen erstellen ist nicht erlaubt.",
   "Default role": "Standardrolle",
   "None — new users have no roles until granted": "Keine — neue Benutzer haben keine Rollen bis zur Vergabe",

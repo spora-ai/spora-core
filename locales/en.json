@@ -460,6 +460,7 @@
     "additional_steps must be an integer between 1 and 100.": "additional_steps must be an integer between 1 and 100.",
     "agent": "agent",
     "agent_id is required.": "agent_id is required.",
+    "allow_member_agent_creation must be a boolean.": "allow_member_agent_creation must be a boolean.",
     "answers must be a non-empty array.": "answers must be a non-empty array.",
     "arguments is required for approve decisions.": "arguments is required for approve decisions.",
     "composer exited with code %d. See `details.stderr` or storage/spora.log for the full output.": "composer exited with code %d. See `details.stderr` or storage/spora.log for the full output.",

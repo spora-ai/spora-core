@@ -181,13 +181,13 @@ final class PrincipalService
      * is handled by {@see callerControlsPrincipal()}; this is the opt-in
      * path below it.
      */
-    public function memberMayCreateInGroup(int $callerUserId, \Spora\Models\Principal $principal): bool
+    public function memberMayCreateInGroup(int $callerUserId, Principal $principal): bool
     {
         if ($principal->group_id === null) {
             return false;
         }
 
-        $group = \Spora\Models\Group::find((int) $principal->group_id);
+        $group = Group::find((int) $principal->group_id);
 
         return $group !== null
             && $group->allow_member_agent_creation

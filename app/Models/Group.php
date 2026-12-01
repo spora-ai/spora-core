@@ -24,6 +24,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * @property string       $name
  * @property string|null  $description
  * @property string|null  $information
+ * @property bool         $allow_member_agent_creation
  * @property int          $created_by_user_id
  * @property \Carbon\Carbon $created_at
  * @property \Carbon\Carbon $updated_at

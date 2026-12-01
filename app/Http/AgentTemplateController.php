@@ -169,8 +169,8 @@ final class AgentTemplateController
             return !$user->canCreateAgent();
         }
 
-        if ($resolvedPrincipalId !== null && $this->principalService !== null) {
-            if ($this->principalService->callerControlsPrincipal($userId, $resolvedPrincipalId)) {
+        if ($this->principalService !== null) {
+            if ($this->principalService->callerControlsPrincipal($userId, (int) $resolvedPrincipalId)) {
                 return false;
             }
 

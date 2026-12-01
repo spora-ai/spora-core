@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Spora\Http;
 
-use JsonException;
 use Spora\Auth\AuthService;
 use Spora\Drivers\DriverFactory;
 use Spora\Http\Exceptions\AgentPatchValidationException;
@@ -37,7 +36,6 @@ final class AgentController
     use JsonControllerHelpers;
 
     private const MSG_AGENT_NOT_FOUND = 'Agent not found.';
-    private const MSG_INVALID_JSON = 'Request body must be valid JSON.';
 
     /**
      * Columns the multi-select picker (ToolSettingField) is allowed to
@@ -164,14 +162,14 @@ final class AgentController
             return $user->canCreateAgent();
         }
 
-        if ($principalId !== null && $this->principalService !== null) {
-            if ($this->principalService->callerControlsPrincipal($userId, $principalId)) {
+        if ($this->principalService !== null) {
+            if ($this->principalService->callerControlsPrincipal($userId, (int) $principalId)) {
                 return true;
             }
 
             return $this->principalService->memberMayCreateInGroup(
                 $userId,
-                \Spora\Models\Principal::find($principalId) ?? $principal,
+                $principal,
             );
         }
 

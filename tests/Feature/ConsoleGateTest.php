@@ -97,13 +97,13 @@ function consoleGateFullAgentController(): array
 {
     $auth = consoleGateAuthService()[0];
     $agentService = new Tests\Unit\Http\StubAgentService();
-    $principalService = new Spora\Services\PrincipalService(new Spora\Services\PrincipalResolver());
+    $principalService = new PrincipalService(new PrincipalResolver());
     $controller = new AgentController(
         $auth,
         $agentService,
         new Spora\Services\AgentFavoriteService($agentService),
         principalService: $principalService,
-        principalResolver: new Spora\Services\PrincipalResolver(),
+        principalResolver: new PrincipalResolver(),
     );
 
     return [$controller, $auth];
@@ -220,17 +220,17 @@ describe('creation permission bits', function (): void {
     });
 
     it('a group member creates a group agent when the group opted in', function (): void {
-        $principalService = new Spora\Services\PrincipalService(new Spora\Services\PrincipalResolver());
+        $principalService = new PrincipalService(new PrincipalResolver());
         [$controller, $auth] = consoleGateFullAgentController();
         $ownerId = $auth->register('cg-ck-owner@example.com', 'Password1!', 'O');
-        $groupService = new Spora\Services\GroupService($principalService);
+        $groupService = new GroupService($principalService);
         $groupId = (int) $groupService->createGroup($ownerId, 'Opted in', null)->id;
-        \Illuminate\Database\Capsule\Manager::table('groups')->where('id', $groupId)->update(['allow_member_agent_creation' => 1]);
+        Capsule::table('groups')->where('id', $groupId)->update(['allow_member_agent_creation' => 1]);
         $principalId = (int) $principalService->principalForGroup($groupId)->id;
 
         $userId = $auth->register('cg-ck-member-on@example.com', 'Password1!', 'M');
         Spora\Models\User::where('id', $userId)->update(['roles_mask' => UserRole::CONSOLE]);
-        \Illuminate\Database\Capsule\Manager::table('group_memberships')->insert(['group_id' => $groupId, 'user_id' => $userId, 'role' => 'member']);
+        Capsule::table('group_memberships')->insert(['group_id' => $groupId, 'user_id' => $userId, 'role' => 'member']);
         simulateLoggedInSession($userId, 'cg-ck-member-on@example.com');
 
         // Empty name reaches validation (422), proving the gate passed.
@@ -240,16 +240,16 @@ describe('creation permission bits', function (): void {
     });
 
     it('a group member cannot create a group agent when the group has not opted in', function (): void {
-        $principalService = new Spora\Services\PrincipalService(new Spora\Services\PrincipalResolver());
+        $principalService = new PrincipalService(new PrincipalResolver());
         [$controller, $auth] = consoleGateFullAgentController();
         $ownerId = $auth->register('cg-ck-owner2@example.com', 'Password1!', 'O');
-        $groupService = new Spora\Services\GroupService($principalService);
+        $groupService = new GroupService($principalService);
         $groupId = (int) $groupService->createGroup($ownerId, 'Locked', null)->id;
         $principalId = (int) $principalService->principalForGroup($groupId)->id;
 
         $userId = $auth->register('cg-ck-member-off@example.com', 'Password1!', 'M');
         Spora\Models\User::where('id', $userId)->update(['roles_mask' => UserRole::CONSOLE]);
-        \Illuminate\Database\Capsule\Manager::table('group_memberships')->insert(['group_id' => $groupId, 'user_id' => $userId, 'role' => 'member']);
+        Capsule::table('group_memberships')->insert(['group_id' => $groupId, 'user_id' => $userId, 'role' => 'member']);
         simulateLoggedInSession($userId, 'cg-ck-member-off@example.com');
 
         $response = $controller->store(jsonRequest('POST', '/api/v1/agents', ['principal_id' => $principalId]));
@@ -270,13 +270,13 @@ describe('creation permission bits', function (): void {
     });
 
     it('a group owner without the personal bit passes the group creation gate', function (): void {
-        $principalService = new Spora\Services\PrincipalService(new Spora\Services\PrincipalResolver());
+        $principalService = new PrincipalService(new PrincipalResolver());
         [$controller, $auth] = consoleGateFullAgentController();
         $userId = $auth->register('cg-ck-owner-nobit@example.com', 'Password1!', 'O');
         Spora\Models\User::where('id', $userId)->update(['roles_mask' => UserRole::CONSOLE]);
         simulateLoggedInSession($userId, 'cg-ck-owner-nobit@example.com');
 
-        $groupService = new Spora\Services\GroupService($principalService);
+        $groupService = new GroupService($principalService);
         $groupId = (int) $groupService->createGroup($userId, 'Owned', null)->id;
         $principalId = (int) $principalService->principalForGroup($groupId)->id;
 
