@@ -288,15 +288,19 @@ it('reads a process-environment "0" as the restriction it is', function (): void
 
     putenv('SPORA_ALLOW_REGISTRATION=0');
     putenv('SPORA_ALLOW_GROUP_CREATION=0');
+    putenv('SPORA_ALLOW_AGENT_CREATION=0');
     unset($_ENV['SPORA_ALLOW_REGISTRATION'], $_SERVER['SPORA_ALLOW_REGISTRATION']);
     unset($_ENV['SPORA_ALLOW_GROUP_CREATION'], $_SERVER['SPORA_ALLOW_GROUP_CREATION']);
+    unset($_ENV['SPORA_ALLOW_AGENT_CREATION'], $_SERVER['SPORA_ALLOW_AGENT_CREATION']);
 
     $config = configResolutionBuildConfig(configResolutionRegistry());
 
     expect($config->getBool('SPORA_ALLOW_REGISTRATION'))->toBeFalse()
         ->and($config->sourceOf('SPORA_ALLOW_REGISTRATION'))->toBe(Config::SOURCE_ENV)
         ->and($config->getBool('SPORA_ALLOW_GROUP_CREATION'))->toBeFalse()
-        ->and($config->sourceOf('SPORA_ALLOW_GROUP_CREATION'))->toBe(Config::SOURCE_ENV);
+        ->and($config->sourceOf('SPORA_ALLOW_GROUP_CREATION'))->toBe(Config::SOURCE_ENV)
+        ->and($config->getBool('SPORA_ALLOW_AGENT_CREATION'))->toBeFalse()
+        ->and($config->sourceOf('SPORA_ALLOW_AGENT_CREATION'))->toBe(Config::SOURCE_ENV);
 });
 
 /**
