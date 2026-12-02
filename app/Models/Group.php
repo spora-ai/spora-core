@@ -25,6 +25,8 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * @property string|null  $description
  * @property string|null  $information
  * @property bool         $allow_member_agent_creation
+ * @property bool         $allow_member_agent_deletion
+ * @property bool         $allow_member_agent_edit
  * @property int          $created_by_user_id
  * @property \Carbon\Carbon $created_at
  * @property \Carbon\Carbon $updated_at
@@ -34,10 +36,10 @@ final class Group extends Model
     protected $table = 'groups';
 
     /** @var list<string> */
-    protected $fillable = ['name', 'description', 'information', 'allow_member_agent_creation', 'created_by_user_id'];
+    protected $fillable = ['name', 'description', 'information', 'allow_member_agent_creation', 'allow_member_agent_deletion', 'allow_member_agent_edit', 'created_by_user_id'];
 
     /** @var array<string, string> */
-    protected $casts = ['allow_member_agent_creation' => 'boolean'];
+    protected $casts = ['allow_member_agent_creation' => 'boolean', 'allow_member_agent_deletion' => 'boolean', 'allow_member_agent_edit' => 'boolean'];
 
     public function memberships(): HasMany
     {

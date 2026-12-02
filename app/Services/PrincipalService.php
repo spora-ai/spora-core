@@ -183,6 +183,31 @@ final class PrincipalService
      */
     public function memberMayCreateInGroup(int $callerUserId, Principal $principal): bool
     {
+        return $this->memberMayManageInGroup($callerUserId, $principal, 'allow_member_agent_creation');
+    }
+
+    /**
+     * Whether the caller is an ordinary member of the principal's group
+     * and the group lets members delete agents. Owner/admin membership
+     * is handled by {@see callerControlsPrincipal()}.
+     */
+    public function memberMayDeleteInGroup(int $callerUserId, Principal $principal): bool
+    {
+        return $this->memberMayManageInGroup($callerUserId, $principal, 'allow_member_agent_deletion');
+    }
+
+    /**
+     * Whether the caller is an ordinary member of the principal's group
+     * and the group lets members edit agents. Owner/admin membership
+     * is handled by {@see callerControlsPrincipal()}.
+     */
+    public function memberMayEditInGroup(int $callerUserId, Principal $principal): bool
+    {
+        return $this->memberMayManageInGroup($callerUserId, $principal, 'allow_member_agent_edit');
+    }
+
+    private function memberMayManageInGroup(int $callerUserId, Principal $principal, string $column): bool
+    {
         if ($principal->group_id === null) {
             return false;
         }
@@ -190,11 +215,39 @@ final class PrincipalService
         $group = Group::find((int) $principal->group_id);
 
         return $group !== null
-            && $group->allow_member_agent_creation
+            && $group->{$column}
             && Capsule::table('group_memberships')
                 ->where('group_id', $group->id)
                 ->where('user_id', $callerUserId)
                 ->exists();
+    }
+
+    /**
+     * Whether the caller may manage an agent owned by the given principal.
+     * Personal agents need the CREATE_AGENT bit (or ADMIN). Group agents
+     * need owner/admin membership, or ordinary membership with the
+     * group's opt-in for that action. Non-members never manage.
+     */
+    public function mayManagePrincipal(int $callerUserId, ?\Spora\Models\Principal $principal, string $action): bool
+    {
+        $user = \Spora\Models\User::find($callerUserId);
+        if ($user === null || $user->isAdmin()) {
+            return $user !== null;
+        }
+
+        if ($principal === null || $principal->type === \Spora\Models\Principal::TYPE_USER) {
+            return $user->canCreateAgent();
+        }
+
+        if ($this->callerControlsPrincipal($callerUserId, (int) $principal->id)) {
+            return true;
+        }
+
+        return match ($action) {
+            'create' => $this->memberMayCreateInGroup($callerUserId, $principal),
+            'delete' => $this->memberMayDeleteInGroup($callerUserId, $principal),
+            default => $this->memberMayEditInGroup($callerUserId, $principal),
+        };
     }
 
     public function callerControlsPrincipal(int $callerUserId, int $principalId): bool

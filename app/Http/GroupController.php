@@ -443,6 +443,18 @@ final class GroupController
             }
             $update['allow_member_agent_creation'] = $body['allow_member_agent_creation'] ? 1 : 0;
         }
+        if (array_key_exists('allow_member_agent_deletion', $body)) {
+            if (!is_bool($body['allow_member_agent_deletion'])) {
+                return $this->unprocessable('VALIDATION_ERROR', 'allow_member_agent_deletion must be a boolean.');
+            }
+            $update['allow_member_agent_deletion'] = $body['allow_member_agent_deletion'] ? 1 : 0;
+        }
+        if (array_key_exists('allow_member_agent_edit', $body)) {
+            if (!is_bool($body['allow_member_agent_edit'])) {
+                return $this->unprocessable('VALIDATION_ERROR', 'allow_member_agent_edit must be a boolean.');
+            }
+            $update['allow_member_agent_edit'] = $body['allow_member_agent_edit'] ? 1 : 0;
+        }
 
         $picturePayload = $this->validateProfilePicturePayload($body);
         if ($picturePayload instanceof JsonResponse) {

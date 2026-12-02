@@ -147,17 +147,20 @@ final class AgentController
      * agents gate on membership: owner/admin always, ordinary members only
      * when the group has opted in. Non-members never reach either path.
      */
-    private function mayCreateAgent(int $userId, ?int $principalId): bool
+    private function mayCreateAgent(int $userId, ?\Spora\Models\Principal $principal): bool
     {
         $user = \Spora\Models\User::find($userId);
-        $principal = $principalId !== null ? \Spora\Models\Principal::find($principalId) : null;
+        if ($user === null || $user->isAdmin()) {
+            return $user !== null;
+        }
 
-        return $user !== null && ($user->isAdmin()
-            || ($principal === null || $principal->type === \Spora\Models\Principal::TYPE_USER
-                ? $user->canCreateAgent()
-                : $this->principalService !== null
-                    && ($this->principalService->callerControlsPrincipal($userId, (int) $principal->id)
-                        || $this->principalService->memberMayCreateInGroup($userId, $principal))));
+        if ($this->principalService === null) {
+            // Legacy test wiring without the service: no group context,
+            // so the bit is the only gate that can apply.
+            return $user->canCreateAgent();
+        }
+
+        return $this->principalService->mayManagePrincipal($userId, $principal, 'create');
     }
 
     private function createAgentFromBody(int $userId, array $body): JsonResponse
@@ -167,9 +170,11 @@ final class AgentController
 
         $validator = new AgentCreationValidator($this->stepCap);
         $data = $validator->buildData($name, $body);
-        $earlyExit = $this->mayCreateAgent($userId, $principalId)
-            ? $validator->validate($name, $body, $principalId, $data)
-            : $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN);
+        $createPrincipal = $principalId !== null ? \Spora\Models\Principal::find($principalId) : null;
+        $creationRefusal = !$this->mayCreateAgent($userId, $createPrincipal)
+            ? $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN)
+            : null;
+        $earlyExit = $creationRefusal ?? $validator->validate($name, $body, $principalId, $data);
         if ($earlyExit !== null) {
             return $earlyExit;
         }
@@ -303,10 +308,15 @@ final class AgentController
         $referenceError = $visibleAgent === null
             ? null
             : (new AgentCreationValidator($this->stepCap))->validateProviderConfigReferences((int) $visibleAgent->principal_id, $data);
+        $editRefusal = $visibleAgent === null || $this->principalService === null
+            || $this->principalService->mayManagePrincipal($userId, $visibleAgent->principal, 'edit')
+            ? null
+            : $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
 
         $earlyExit = $validationError
             ?? ($picturePayload instanceof JsonResponse ? $picturePayload : null)
             ?? ($visibleAgent === null ? $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND) : null)
+            ?? $editRefusal
             ?? $referenceError;
         if ($earlyExit !== null) {
             return $earlyExit;
@@ -436,11 +446,24 @@ final class AgentController
         $userId = $this->authService->currentUserId();
         $agentId = (int) $request->attributes->get('id', 0);
 
-        $deleted = $this->agentService->deleteAgent($agentId, $userId);
+        return $this->deleteOrResponse((int) $userId, $agentId);
+    }
 
-        if (!$deleted) {
+    private function deleteOrResponse(int $userId, int $agentId): JsonResponse
+    {
+        $agent = $this->agentService->getAgent($agentId, $userId);
+        if ($agent === null) {
             return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
         }
+
+        if ($this->principalService !== null
+            && !$this->principalService->mayManagePrincipal($userId, $agent->principal, 'delete')) {
+            return $this->error('FORBIDDEN', 'Deleting agents is not allowed.', Response::HTTP_FORBIDDEN);
+        }
+
+        // A false here means another request deleted it first; the desired
+        // end state (agent gone) still holds, so the call succeeds.
+        $this->agentService->deleteAgent($agentId, $userId);
 
         return new JsonResponse(['data' => ['deleted' => true]]);
     }
@@ -487,19 +510,6 @@ final class AgentController
         return new JsonResponse(['data' => ['is_favorite' => false]]);
     }
 
-    private function resolveSupportsImageInput(Agent $agent): bool
-    {
-        if ($this->driverFactory === null) {
-            return false;
-        }
-        try {
-            $driver = $this->driverFactory->makeFromAgent($agent);
-        } catch (Throwable) {
-            return false;
-        }
-        return $driver->supportsImageInput();
-    }
-
     private function agentResourceContext(Agent $agent): AgentResourceContext
     {
         // Pre-load the caller's favourited set so the per-viewer
@@ -511,8 +521,17 @@ final class AgentController
             (int) $this->authService->currentUserId(),
             [(int) $agent->id],
         );
+        $supportsImageInput = false;
+        if ($this->driverFactory !== null) {
+            try {
+                $supportsImageInput = $this->driverFactory->makeFromAgent($agent)->supportsImageInput();
+            } catch (Throwable) {
+                $supportsImageInput = false;
+            }
+        }
+
         return new AgentResourceContext(
-            supportsImageInput: $this->resolveSupportsImageInput($agent),
+            supportsImageInput: $supportsImageInput,
             iconResolver: $this->toolIconResolver,
             pictureService: $this->pictureService,
             favoritedAgentIds: $favoritedIds,
