@@ -19,8 +19,6 @@ abstract class AbstractPrefixRouteCollector implements RouteCollectorInterface
 
     private string $prefix = '';
 
-
-
     public function addGroup($prefix, callable $callback)
     {
         $previous = $this->prefix;

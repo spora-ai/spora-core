@@ -105,14 +105,14 @@ final class UserService implements UserServiceInterface
 
     private function applyEmailChange(User $user, string $email): void
     {
-        $email = trim($email);
+        $email = strtolower(trim($email));
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
             throw new InvalidArgumentException('The provided email address is invalid.');
         }
-        if ($email === (string) $user->email) {
+        if ($email === strtolower((string) $user->email)) {
             return;
         }
-        if (User::where('email', $email)->where('id', '!=', $user->id)->exists()) {
+        if (User::whereRaw('LOWER(email) = ?', [$email])->where('id', '!=', $user->id)->exists()) {
             throw new EmailTakenException('A user with that email address already exists.');
         }
         $user->email = $email;

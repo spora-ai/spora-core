@@ -170,12 +170,6 @@ final class PrincipalService
     }
 
     /**
-     * Does the caller have at least `admin` rights on the given principal?
-     * True if the principal is the caller's user-principal, or the caller
-     * is `admin`/`owner` of the underlying group. Global admin (system-level)
-     * is delegated upstream.
-     */
-    /**
      * Whether the caller is an ordinary member of the principal's group
      * and the group lets members create agents. Owner/admin membership
      * is handled by {@see callerControlsPrincipal()}; this is the opt-in
@@ -224,27 +218,31 @@ final class PrincipalService
 
     /**
      * Whether the caller may manage an agent owned by the given principal.
-     * Personal agents need the CREATE_AGENT bit (or ADMIN). Group agents
-     * need owner/admin membership, or ordinary membership with the
-     * group's opt-in for that action. Non-members never manage.
+     * The owner of a personal agent always manages it; only creating one
+     * needs the CREATE_AGENT bit (or ADMIN). Group agents need
+     * owner/admin membership, or ordinary membership with the group's
+     * opt-in for that action. Non-members never manage.
      */
     public function mayManagePrincipal(int $callerUserId, ?Principal $principal, string $action): bool
     {
         $user = \Spora\Models\User::find($callerUserId);
 
+        if ($principal === null) {
+            return $user !== null && ($user->isAdmin() || $user->canCreateAgent());
+        }
+
         // The owner of a personal agent always manages it: viewing an
         // existing agent already proves ownership, and requiring the
         // creation bit again would lock the owner out of their own
         // agent. Only creating a new personal agent needs the bit.
-        $isOwnPersonalAgent = $principal !== null
-            && $principal->type === Principal::TYPE_USER
-            && (int) $principal->user_id === $callerUserId
-            && $action !== 'create';
+        $isOwnPersonal = $principal->type === Principal::TYPE_USER
+            && (int) $principal->user_id === $callerUserId;
 
-        return $user !== null && ($user->isAdmin()
-            || ($principal === null || $principal->type === Principal::TYPE_USER
-                ? $isOwnPersonalAgent || $user->canCreateAgent()
-                : $this->mayManageGroupPrincipal($callerUserId, $principal, $action)));
+        return $user !== null && ($user->isAdmin() || ($isOwnPersonal
+            ? $action !== 'create' || $user->canCreateAgent()
+            : ($principal->type === Principal::TYPE_USER
+                ? false
+                : $this->mayManageGroupPrincipal($callerUserId, $principal, $action))));
     }
 
     private function mayManageGroupPrincipal(int $callerUserId, Principal $principal, string $action): bool
@@ -252,11 +250,18 @@ final class PrincipalService
         return $this->callerControlsPrincipal($callerUserId, (int) $principal->id)
             || match ($action) {
                 'create' => $this->memberMayCreateInGroup($callerUserId, $principal),
+                'edit' => $this->memberMayEditInGroup($callerUserId, $principal),
                 'delete' => $this->memberMayDeleteInGroup($callerUserId, $principal),
-                default => $this->memberMayEditInGroup($callerUserId, $principal),
+                default => false,
             };
     }
 
+    /**
+     * Does the caller have at least `admin` rights on the given principal?
+     * True if the principal is the caller's user-principal, or the caller
+     * is `admin`/`owner` of the underlying group. Global admin (system-level)
+     * is delegated upstream.
+     */
     public function callerControlsPrincipal(int $callerUserId, int $principalId): bool
     {
         $principal = Principal::find($principalId);

@@ -18,6 +18,7 @@ return new class extends Migration {
         $schema = Capsule::schema();
 
         if ($schema->hasTable('groups')) {
+            // The filename names the deletion column; the edit column shares this migration.
             $schema->table('groups', static function (Blueprint $table) use ($schema): void {
                 if (!$schema->hasColumn('groups', 'allow_member_agent_deletion')) {
                     $table->boolean('allow_member_agent_deletion')->default(false);

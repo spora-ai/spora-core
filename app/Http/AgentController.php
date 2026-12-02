@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Spora\Http;
 
+use Illuminate\Database\Capsule\Manager as Capsule;
 use Spora\Auth\AuthService;
 use Spora\Drivers\DriverFactory;
 use Spora\Http\Exceptions\AgentPatchValidationException;
@@ -432,13 +433,6 @@ final class AgentController
     }
 
     /**
-     * Decode the JSON body, returning a 400 JsonResponse on parse failure.
-     * Extracted from `update()` so the controller stays under the 3-return
-     * ceiling (S1142).
-     *
-     * @return array<string, mixed>|JsonResponse
-     */
-    /**
      * DELETE /api/v1/agents/{id}
      */
     public function destroy(Request $request): JsonResponse
@@ -452,20 +446,23 @@ final class AgentController
     private function deleteOrResponse(int $userId, int $agentId): JsonResponse
     {
         $agent = $this->agentService->getAgent($agentId, $userId);
-        if ($agent === null) {
-            return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
-        }
+        $forbidden = $agent !== null && $this->principalService !== null
+            && !$this->principalService->mayManagePrincipal($userId, $agent->principal, 'delete')
+            ? $this->error('FORBIDDEN', 'Deleting agents is not allowed.', Response::HTTP_FORBIDDEN)
+            : null;
+        // deleteAgent returns false both when another request deleted
+        // the agent first (the desired end state still holds) and when
+        // a concurrent transfer made it invisible without deleting it
+        // (the agent survives). Re-check raw existence so the second
+        // case reports 404 instead of a false success.
+        $deleted = $agent === null || $forbidden !== null ? false : $this->agentService->deleteAgent($agentId, $userId);
+        $survived = $agent !== null && $forbidden === null && !$deleted
+            && Capsule::table('agents')->where('id', $agentId)->exists();
+        $error = ($agent === null ? $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND) : null)
+            ?? $forbidden
+            ?? ($survived ? $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND) : null);
 
-        if ($this->principalService !== null
-            && !$this->principalService->mayManagePrincipal($userId, $agent->principal, 'delete')) {
-            return $this->error('FORBIDDEN', 'Deleting agents is not allowed.', Response::HTTP_FORBIDDEN);
-        }
-
-        // A false here means another request deleted it first; the desired
-        // end state (agent gone) still holds, so the call succeeds.
-        $this->agentService->deleteAgent($agentId, $userId);
-
-        return new JsonResponse(['data' => ['deleted' => true]]);
+        return $error ?? new JsonResponse(['data' => ['deleted' => true]]);
     }
 
     /**
