@@ -7,6 +7,8 @@ namespace Spora\Http;
 use JsonException;
 use Spora\Auth\AuthService;
 use Spora\Services\AgentToolSettingsServiceInterface;
+use Spora\Services\PrincipalResolver;
+use Spora\Services\PrincipalService;
 use Spora\Services\ToolConfigService;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -34,6 +36,8 @@ final class AgentOverrideController
         private readonly AuthService $authService,
         private readonly AgentToolSettingsServiceInterface $agentService,
         private readonly ToolConfigService $toolConfigService,
+        private readonly ?PrincipalService $principalService = null,
+        private readonly ?PrincipalResolver $principalResolver = null,
     ) {}
 
     /**
@@ -78,6 +82,11 @@ final class AgentOverrideController
             return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
         }
 
+        $refusal = $this->requireEditPermission($userId, $agentId);
+        if ($refusal !== null) {
+            return $refusal;
+        }
+
         $settings = isset($body['settings']) && is_array($body['settings']) ? $body['settings'] : $body;
 
         $masked = $this->agentService->putOverride($agentId, $userId, $toolClass, $settings);
@@ -96,6 +105,11 @@ final class AgentOverrideController
 
         if ($toolClass === null) {
             return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
+        }
+
+        $refusal = $this->requireEditPermission($userId, $agentId);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
         $this->agentService->deleteOverride($agentId, $userId, $toolClass);
@@ -140,6 +154,11 @@ final class AgentOverrideController
             $body = $this->decodeJson($request);
         } catch (JsonException) {
             return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
+        }
+
+        $refusal = $this->requireEditPermission($userId, $agentId);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
         $result = $this->agentService->patchOperationOverride($agentId, $userId, $toolClass, $operation, $body);

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Spora\Http;
 
 use Spora\Auth\AuthService;
+use Spora\Services\PrincipalResolver;
+use Spora\Services\PrincipalService;
 use Spora\Services\AgentToolSettingsServiceInterface;
 use Spora\Services\ToolConfigService;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -31,6 +33,8 @@ final class AgentToolController
         private readonly AuthService $authService,
         private readonly AgentToolSettingsServiceInterface $agentService,
         private readonly ToolConfigService $toolConfigService,
+        private readonly ?PrincipalService $principalService = null,
+        private readonly ?PrincipalResolver $principalResolver = null,
     ) {}
 
     /**
@@ -44,6 +48,11 @@ final class AgentToolController
 
         if ($toolClass === null) {
             return $this->error('VALIDATION_ERROR', 'toolClass is required.', Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        $refusal = $this->requireEditPermission($userId, $agentId);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
         $result = $this->agentService->enableTool($agentId, $userId, $toolClass);
@@ -71,6 +80,11 @@ final class AgentToolController
 
         if ($toolClass === null) {
             return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
+        }
+
+        $refusal = $this->requireEditPermission($userId, $agentId);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
         $this->agentService->disableTool($agentId, $userId, $toolClass);

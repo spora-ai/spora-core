@@ -1215,6 +1215,8 @@ final class ContainerDefinitions
                     $c->get(AuthService::class),
                     $c->get(AgentToolSettingsServiceInterface::class),
                     $c->get(ToolConfigService::class),
+                    $c->get(PrincipalService::class),
+                    $c->get(PrincipalResolver::class),
                 );
             },
 
@@ -1223,6 +1225,8 @@ final class ContainerDefinitions
                     $c->get(AuthService::class),
                     $c->get(AgentToolSettingsServiceInterface::class),
                     $c->get(ToolConfigService::class),
+                    $c->get(PrincipalService::class),
+                    $c->get(PrincipalResolver::class),
                 );
             },
 
