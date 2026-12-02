@@ -231,23 +231,21 @@ final class PrincipalService
     public function mayManagePrincipal(int $callerUserId, ?Principal $principal, string $action): bool
     {
         $user = \Spora\Models\User::find($callerUserId);
-        if ($user === null || $user->isAdmin()) {
-            return $user !== null;
-        }
 
-        if ($principal === null || $principal->type === Principal::TYPE_USER) {
-            return $user->canCreateAgent();
-        }
+        return $user !== null && ($user->isAdmin()
+            || ($principal === null || $principal->type === Principal::TYPE_USER
+                ? $user->canCreateAgent()
+                : $this->mayManageGroupPrincipal($callerUserId, $principal, $action)));
+    }
 
-        if ($this->callerControlsPrincipal($callerUserId, (int) $principal->id)) {
-            return true;
-        }
-
-        return match ($action) {
-            'create' => $this->memberMayCreateInGroup($callerUserId, $principal),
-            'delete' => $this->memberMayDeleteInGroup($callerUserId, $principal),
-            default => $this->memberMayEditInGroup($callerUserId, $principal),
-        };
+    private function mayManageGroupPrincipal(int $callerUserId, Principal $principal, string $action): bool
+    {
+        return $this->callerControlsPrincipal($callerUserId, (int) $principal->id)
+            || match ($action) {
+                'create' => $this->memberMayCreateInGroup($callerUserId, $principal),
+                'delete' => $this->memberMayDeleteInGroup($callerUserId, $principal),
+                default => $this->memberMayEditInGroup($callerUserId, $principal),
+            };
     }
 
     public function callerControlsPrincipal(int $callerUserId, int $principalId): bool
