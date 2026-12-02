@@ -37,13 +37,8 @@ trait AgentControllerToolHelpers
      * collaborators (legacy test wiring) visibility and the edit gate
      * cannot be checked, so the legacy visibility-only behaviour holds.
      */
-    private function requireEditPermission(int $userId, int $agentId): ?JsonResponse
+    private function requireEditPermission(int $userId, int $agentId, ?\Spora\Services\PrincipalService $principalService, ?\Spora\Services\PrincipalResolver $principalResolver): ?JsonResponse
     {
-        /** @var \Spora\Services\PrincipalService|null $principalService */
-        $principalService = $this->principalService ?? null;
-        /** @var \Spora\Services\PrincipalResolver|null $principalResolver */
-        $principalResolver = $this->principalResolver ?? null;
-
         if ($principalService === null || $principalResolver === null) {
             return null;
         }

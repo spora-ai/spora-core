@@ -72,19 +72,17 @@ final class AgentOverrideController
         $agentId   = (int) $request->attributes->get('id', 0);
         $toolClass = $this->resolveToolClassFromRequest($request);
 
-        if ($toolClass === null) {
-            return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
+        $earlyExit = $toolClass === null
+            ? $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND)
+            : $this->requireEditPermission($userId, $agentId, $this->principalService, $this->principalResolver);
+        if ($earlyExit !== null) {
+            return $earlyExit;
         }
 
         try {
             $body = $this->decodeJson($request);
         } catch (JsonException) {
             return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
-        }
-
-        $refusal = $this->requireEditPermission($userId, $agentId);
-        if ($refusal !== null) {
-            return $refusal;
         }
 
         $settings = isset($body['settings']) && is_array($body['settings']) ? $body['settings'] : $body;
@@ -103,13 +101,11 @@ final class AgentOverrideController
         $agentId   = (int) $request->attributes->get('id', 0);
         $toolClass = $this->resolveToolClassFromRequest($request);
 
-        if ($toolClass === null) {
-            return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
-        }
-
-        $refusal = $this->requireEditPermission($userId, $agentId);
-        if ($refusal !== null) {
-            return $refusal;
+        $earlyExit = $toolClass === null
+            ? $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND)
+            : $this->requireEditPermission($userId, $agentId, $this->principalService, $this->principalResolver);
+        if ($earlyExit !== null) {
+            return $earlyExit;
         }
 
         $this->agentService->deleteOverride($agentId, $userId, $toolClass);
@@ -146,19 +142,17 @@ final class AgentOverrideController
         $toolClass  = $this->resolveToolClassFromRequest($request);
         $operation  = (string) $request->attributes->get('operation', '');
 
-        if ($toolClass === null || $operation === '') {
-            return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
+        $earlyExit = $toolClass === null || $operation === ''
+            ? $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND)
+            : $this->requireEditPermission($userId, $agentId, $this->principalService, $this->principalResolver);
+        if ($earlyExit !== null) {
+            return $earlyExit;
         }
 
         try {
             $body = $this->decodeJson($request);
         } catch (JsonException) {
             return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
-        }
-
-        $refusal = $this->requireEditPermission($userId, $agentId);
-        if ($refusal !== null) {
-            return $refusal;
         }
 
         $result = $this->agentService->patchOperationOverride($agentId, $userId, $toolClass, $operation, $body);

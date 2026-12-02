@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Spora\Http;
 
 use Spora\Auth\AuthService;
+use Spora\Services\AgentToolSettingsServiceInterface;
 use Spora\Services\PrincipalResolver;
 use Spora\Services\PrincipalService;
-use Spora\Services\AgentToolSettingsServiceInterface;
 use Spora\Services\ToolConfigService;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -46,13 +46,11 @@ final class AgentToolController
         $agentId   = (int) $request->attributes->get('id', 0);
         $toolClass = $this->resolveToolClassFromRequest($request);
 
-        if ($toolClass === null) {
-            return $this->error('VALIDATION_ERROR', 'toolClass is required.', Response::HTTP_UNPROCESSABLE_ENTITY);
-        }
-
-        $refusal = $this->requireEditPermission($userId, $agentId);
-        if ($refusal !== null) {
-            return $refusal;
+        $earlyExit = $toolClass === null
+            ? $this->error('VALIDATION_ERROR', 'toolClass is required.', Response::HTTP_UNPROCESSABLE_ENTITY)
+            : $this->requireEditPermission($userId, $agentId, $this->principalService, $this->principalResolver);
+        if ($earlyExit !== null) {
+            return $earlyExit;
         }
 
         $result = $this->agentService->enableTool($agentId, $userId, $toolClass);
@@ -78,13 +76,11 @@ final class AgentToolController
         $agentId   = (int) $request->attributes->get('id', 0);
         $toolClass = $this->resolveToolClassFromRequest($request);
 
-        if ($toolClass === null) {
-            return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
-        }
-
-        $refusal = $this->requireEditPermission($userId, $agentId);
-        if ($refusal !== null) {
-            return $refusal;
+        $earlyExit = $toolClass === null
+            ? $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND)
+            : $this->requireEditPermission($userId, $agentId, $this->principalService, $this->principalResolver);
+        if ($earlyExit !== null) {
+            return $earlyExit;
         }
 
         $this->agentService->disableTool($agentId, $userId, $toolClass);
