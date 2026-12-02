@@ -93,7 +93,7 @@ function consoleGateAgentController(): array
     return [$controller, $auth];
 }
 
-function makeToolConfigService(): Spora\Services\ToolConfigService
+function consoleGateToolConfigService(): Spora\Services\ToolConfigService
 {
     return new Spora\Services\ToolConfigService(
         new Spora\Core\SecurityManager(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)),
@@ -312,7 +312,7 @@ describe('creation permission bits', function (): void {
         $toolController = new Spora\Http\AgentToolController(
             $auth,
             new Tests\Unit\Http\StubAgentToolSettingsService(),
-            makeToolConfigService(),
+            consoleGateToolConfigService(),
             principalService: $principalService,
             principalResolver: new PrincipalResolver(),
         );
@@ -342,7 +342,7 @@ describe('creation permission bits', function (): void {
         $toolController = new Spora\Http\AgentToolController(
             $auth,
             new Tests\Unit\Http\StubAgentToolSettingsService(),
-            makeToolConfigService(),
+            consoleGateToolConfigService(),
             principalService: $principalService,
             principalResolver: new PrincipalResolver(),
         );
