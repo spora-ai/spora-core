@@ -188,28 +188,36 @@ final class RouteDefinitions
         $createMiddleware = $agentCreationOpen
             ? [AuthMiddleware::class, CsrfMiddleware::class]
             : [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class];
+        $agentEditOpen = $config === null || $config->getBool('SPORA_ALLOW_AGENT_EDIT', true);
+        $editMiddleware = $agentEditOpen
+            ? [AuthMiddleware::class, CsrfMiddleware::class]
+            : [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class];
+        $agentDeletionOpen = $config === null || $config->getBool('SPORA_ALLOW_AGENT_DELETION', true);
+        $deletionMiddleware = $agentDeletionOpen
+            ? [AuthMiddleware::class, CsrfMiddleware::class]
+            : [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class];
 
         $r->addRoute('GET', '/api/v1/agents', [AgentController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('POST', '/api/v1/agents', [AgentController::class, 'store'], $createMiddleware);
         $r->addRoute('GET', self::ROUTE_AGENTS_ID, [AgentController::class, 'show'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('GET', self::ROUTE_AGENTS_EFFORT, [AgentEffortController::class, 'show'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('PATCH', self::ROUTE_AGENTS_ID, [AgentController::class, 'update'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('DELETE', self::ROUTE_AGENTS_ID, [AgentController::class, 'destroy'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('PATCH', self::ROUTE_AGENTS_ID, [AgentController::class, 'update'], $editMiddleware);
+        $r->addRoute('DELETE', self::ROUTE_AGENTS_ID, [AgentController::class, 'destroy'], $deletionMiddleware);
         $r->addRoute('POST', '/api/v1/agents/{id}/favorite', [AgentController::class, 'favorite'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('DELETE', '/api/v1/agents/{id}/favorite', [AgentController::class, 'unfavorite'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('POST', self::ROUTE_AGENTS_TRANSFER, [AgentTransferController::class, 'transferPrincipal'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('POST', self::ROUTE_AGENTS_TRANSFER, [AgentTransferController::class, 'transferPrincipal'], $editMiddleware);
 
-        $r->addRoute('POST', '/api/v1/agents/{id}/tools/{toolId}/enable', [AgentToolController::class, 'enableTool'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('DELETE', '/api/v1/agents/{id}/tools/{toolId}/enable', [AgentToolController::class, 'disableTool'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('POST', '/api/v1/agents/{id}/tools/{toolId}/enable', [AgentToolController::class, 'enableTool'], $editMiddleware);
+        $r->addRoute('DELETE', '/api/v1/agents/{id}/tools/{toolId}/enable', [AgentToolController::class, 'disableTool'], $editMiddleware);
         $r->addRoute('GET', '/api/v1/agents/{id}/tools/status', [AgentToolController::class, 'getToolsStatus'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('GET', '/api/v1/agents/{id}/tools/{toolId}/status', [AgentToolController::class, 'getToolStatus'], [AuthMiddleware::class, CsrfMiddleware::class]);
 
         $r->addRoute('GET', self::ROUTE_AGENTS_TOOL_OVERRIDE, [AgentOverrideController::class, 'getOverride'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('PUT', self::ROUTE_AGENTS_TOOL_OVERRIDE, [AgentOverrideController::class, 'putOverride'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('DELETE', self::ROUTE_AGENTS_TOOL_OVERRIDE, [AgentOverrideController::class, 'deleteOverride'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('PUT', self::ROUTE_AGENTS_TOOL_OVERRIDE, [AgentOverrideController::class, 'putOverride'], $editMiddleware);
+        $r->addRoute('DELETE', self::ROUTE_AGENTS_TOOL_OVERRIDE, [AgentOverrideController::class, 'deleteOverride'], $editMiddleware);
         $r->addRoute('GET', '/api/v1/agents/{id}/tools/operations', [AgentToolController::class, 'getToolsOperations'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('GET', '/api/v1/agents/{id}/tools/{toolId}/operations/{operation}', [AgentOverrideController::class, 'getOperationOverride'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('PATCH', '/api/v1/agents/{id}/tools/{toolId}/operations/{operation}', [AgentOverrideController::class, 'patchOperationOverride'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('PATCH', '/api/v1/agents/{id}/tools/{toolId}/operations/{operation}', [AgentOverrideController::class, 'patchOperationOverride'], $editMiddleware);
     }
 
     private static function registerGroupRoutes(RouteCollectorInterface $r, ?Config $config = null): void

@@ -44,6 +44,28 @@ test('index() returns allow_agent_creation false when config sets it to false', 
     expect($body['allow_agent_creation'])->toBeFalse();
 });
 
+test('index() returns allow_agent_edit and allow_agent_deletion true by default', function (): void {
+    $controller = new ConfigController(runtimeFlagsAsShipped());
+
+    $response = $controller->index();
+
+    expect($response->getStatusCode())->toBe(200);
+    $body = json_decode($response->getContent(), true);
+    expect($body['allow_agent_edit'])->toBeTrue();
+    expect($body['allow_agent_deletion'])->toBeTrue();
+});
+
+test('index() returns allow_agent_edit and allow_agent_deletion false when config sets them to false', function (): void {
+    $controller = new ConfigController(new Config(['SPORA_ALLOW_AGENT_EDIT' => false, 'SPORA_ALLOW_AGENT_DELETION' => false]));
+
+    $response = $controller->index();
+
+    expect($response->getStatusCode())->toBe(200);
+    $body = json_decode($response->getContent(), true);
+    expect($body['allow_agent_edit'])->toBeFalse();
+    expect($body['allow_agent_deletion'])->toBeFalse();
+});
+
 test('index() returns allow_registration true when nothing overrides the registry default', function (): void {
     $controller = new ConfigController(runtimeFlagsAsShipped());
 

@@ -43,6 +43,8 @@ final class ConfigController
             // {@see \Spora\Core\RouteDefinitions}.
             'allow_group_creation'  => $this->config->getBool('SPORA_ALLOW_GROUP_CREATION'),
             'allow_agent_creation'  => $this->config->getBool('SPORA_ALLOW_AGENT_CREATION'),
+            'allow_agent_edit'      => $this->config->getBool('SPORA_ALLOW_AGENT_EDIT'),
+            'allow_agent_deletion'  => $this->config->getBool('SPORA_ALLOW_AGENT_DELETION'),
             'plugin_install_enabled' => $this->config->getBool('SPORA_PLUGIN_INSTALL_ENABLED'),
             'plugin_catalog_enabled' => $this->config->getBool('SPORA_PLUGIN_CATALOG_ENABLED'),
             // The SPA gates the agent's API keys section on this. It mirrors

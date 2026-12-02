@@ -102,6 +102,23 @@ function consoleGateToolConfigService(): Spora\Services\ToolConfigService
     );
 }
 
+function consoleGateDbAgentController(): array
+{
+    $auth = consoleGateAuthService()[0];
+    $service = new Spora\Services\AgentService(
+        principalResolver: new PrincipalResolver(),
+    );
+    $controller = new AgentController(
+        $auth,
+        $service,
+        new Spora\Services\AgentFavoriteService($service),
+        principalService: new PrincipalService(new PrincipalResolver()),
+        principalResolver: new PrincipalResolver(),
+    );
+
+    return [$controller, $auth];
+}
+
 function consoleGateFullAgentController(): array
 {
     $auth = consoleGateAuthService()[0];
@@ -354,6 +371,50 @@ describe('creation permission bits', function (): void {
         expect($response->getStatusCode())->toBeIn([200, 201]);
     });
 
+    it('a locked group member cannot PATCH a group agent', function (): void {
+        $principalService = new PrincipalService(new PrincipalResolver());
+        [$controller, $auth] = consoleGateDbAgentController();
+        $ownerId = $auth->register('cg-ck-powner@example.com', 'Password1!', 'O');
+        $groupService = new GroupService($principalService);
+        $groupId = (int) $groupService->createGroup($ownerId, 'EditLocked', null)->id;
+        $principalId = (int) $principalService->principalForGroup($groupId)->id;
+        $memberId = $auth->register('cg-ck-pmember@example.com', 'Password1!', 'M');
+        Spora\Models\User::where('id', $memberId)->update(['roles_mask' => UserRole::CONSOLE]);
+        Capsule::table('group_memberships')->insert(['group_id' => $groupId, 'user_id' => $memberId, 'role' => 'member']);
+        $principalService->ensureUserPrincipal($memberId);
+        $agentRow = Capsule::table('agents')->insertGetId(['name' => 'G', 'principal_id' => $principalId, 'max_steps' => 10]);
+        simulateLoggedInSession($memberId, 'cg-ck-pmember@example.com');
+
+        $request = jsonRequest('PATCH', '/api/v1/agents/' . $agentRow, ['name' => 'H']);
+        $request->attributes->set('id', $agentRow);
+        $response = $controller->update($request);
+
+        expect($response->getStatusCode())->toBe(403);
+    });
+
+    it('a locked group member cannot DELETE a group agent', function (): void {
+        $principalService = new PrincipalService(new PrincipalResolver());
+        [$controller, $auth] = consoleGateDbAgentController();
+        $ownerId = $auth->register('cg-ck-downer@example.com', 'Password1!', 'O');
+        $groupService = new GroupService($principalService);
+        $groupId = (int) $groupService->createGroup($ownerId, 'DeleteLocked', null)->id;
+        $principalId = (int) $principalService->principalForGroup($groupId)->id;
+        $memberId = $auth->register('cg-ck-dmember@example.com', 'Password1!', 'M');
+        Spora\Models\User::where('id', $memberId)->update(['roles_mask' => UserRole::CONSOLE]);
+        Capsule::table('group_memberships')->insert(['group_id' => $groupId, 'user_id' => $memberId, 'role' => 'member']);
+        $principalService->ensureUserPrincipal($memberId);
+        // grant real presence so the row is a genuine group agent
+        $agentRow = Capsule::table('agents')->insertGetId(['name' => 'G', 'principal_id' => $principalId, 'max_steps' => 10]);
+        simulateLoggedInSession($memberId, 'cg-ck-dmember@example.com');
+
+        $request = jsonRequest('DELETE', '/api/v1/agents/' . $agentRow);
+        $request->attributes->set('id', $agentRow);
+        $response = $controller->destroy($request);
+
+        expect($response->getStatusCode())->toBe(403);
+        expect(Capsule::table('agents')->where('id', $agentRow)->exists())->toBeTrue();
+    });
+
     it('a holder of CREATE_GROUP passes the group creation gate', function (): void {
         [$controller, $auth] = consoleGateGroupController();
         $userId = $auth->register('cg-ck-group-on@example.com', 'Password1!', 'G');
@@ -393,6 +454,56 @@ describe('creation kill-switches', function (): void {
         $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_AGENT_CREATION' => true]));
 
         $middleware = consoleGateMiddleware($routes, 'POST', '/api/v1/agent-templates/import');
+        expect($middleware)->not->toContain(AdminMiddleware::class);
+    });
+
+    it('PATCH /agents/{id} requires AdminMiddleware when SPORA_ALLOW_AGENT_EDIT is off', function (): void {
+        $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_AGENT_EDIT' => false]));
+
+        $middleware = consoleGateMiddleware($routes, 'PATCH', '/api/v1/agents/{id}');
+        expect($middleware)->toContain(AdminMiddleware::class);
+    });
+
+    it('PATCH /agents/{id} carries no AdminMiddleware when SPORA_ALLOW_AGENT_EDIT is on', function (): void {
+        $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_AGENT_EDIT' => true]));
+
+        $middleware = consoleGateMiddleware($routes, 'PATCH', '/api/v1/agents/{id}');
+        expect($middleware)->not->toContain(AdminMiddleware::class);
+    });
+
+    it('DELETE /agents/{id} requires AdminMiddleware when SPORA_ALLOW_AGENT_DELETION is off', function (): void {
+        $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_AGENT_DELETION' => false]));
+
+        $middleware = consoleGateMiddleware($routes, 'DELETE', '/api/v1/agents/{id}');
+        expect($middleware)->toContain(AdminMiddleware::class);
+    });
+
+    it('DELETE /agents/{id} carries no AdminMiddleware when SPORA_ALLOW_AGENT_DELETION is on', function (): void {
+        $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_AGENT_DELETION' => true]));
+
+        $middleware = consoleGateMiddleware($routes, 'DELETE', '/api/v1/agents/{id}');
+        expect($middleware)->not->toContain(AdminMiddleware::class);
+    });
+
+    it('tool writes require AdminMiddleware when SPORA_ALLOW_AGENT_EDIT is off', function (): void {
+        $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_AGENT_EDIT' => false]));
+
+        foreach (['POST', 'DELETE'] as $method) {
+            $middleware = consoleGateMiddleware($routes, $method, '/api/v1/agents/{id}/tools/{toolId}/enable');
+            expect($middleware)->toContain(AdminMiddleware::class);
+        }
+        $middleware = consoleGateMiddleware($routes, 'PATCH', '/api/v1/agents/{id}/tools/{toolId}/operations/{operation}');
+        expect($middleware)->toContain(AdminMiddleware::class);
+    });
+
+    it('tool writes carry no AdminMiddleware when SPORA_ALLOW_AGENT_EDIT is on', function (): void {
+        $routes = consoleGateRoutes(new Config(['SPORA_ALLOW_AGENT_EDIT' => true]));
+
+        foreach (['POST', 'DELETE'] as $method) {
+            $middleware = consoleGateMiddleware($routes, $method, '/api/v1/agents/{id}/tools/{toolId}/enable');
+            expect($middleware)->not->toContain(AdminMiddleware::class);
+        }
+        $middleware = consoleGateMiddleware($routes, 'PATCH', '/api/v1/agents/{id}/tools/{toolId}/operations/{operation}');
         expect($middleware)->not->toContain(AdminMiddleware::class);
     });
 

@@ -210,6 +210,22 @@ final class SettingDeclarations
                 description: 'When on, a signed-in user with the CREATE_AGENT permission (or ADMIN) may create an agent. Turn it off to keep creation admin-only. This setting does not change editing or deleting.',
             ),
             new SettingDefinition(
+                key: 'SPORA_ALLOW_AGENT_EDIT',
+                label: 'Allow agent editing',
+                type: SettingDefinition::TYPE_TOGGLE,
+                default: true,
+                section: 'access',
+                description: 'When on, a signed-in user who may edit an agent (admins, the owner, group owner/admins, and opted-in members) may edit it. Turn it off to keep editing admin-only. This setting does not change creating or deleting.',
+            ),
+            new SettingDefinition(
+                key: 'SPORA_ALLOW_AGENT_DELETION',
+                label: 'Allow agent deletion',
+                type: SettingDefinition::TYPE_TOGGLE,
+                default: true,
+                section: 'access',
+                description: 'When on, a signed-in user who may delete an agent (admins, the owner, group owner/admins, and opted-in members) may delete it. Turn it off to keep deletion admin-only. This setting does not change creating or editing.',
+            ),
+            new SettingDefinition(
                 key: 'SPORA_NOTIFICATIONS_EMAIL_ENABLED',
                 label: 'Email notifications',
                 type: SettingDefinition::TYPE_TOGGLE,

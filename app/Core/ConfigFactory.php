@@ -223,6 +223,8 @@ final class ConfigFactory
             'allow_registration'             => 'SPORA_ALLOW_REGISTRATION',
             'allow_group_creation'           => 'SPORA_ALLOW_GROUP_CREATION',
             'allow_agent_creation'           => 'SPORA_ALLOW_AGENT_CREATION',
+            'allow_agent_edit'               => 'SPORA_ALLOW_AGENT_EDIT',
+            'allow_agent_deletion'           => 'SPORA_ALLOW_AGENT_DELETION',
             'app_env'                        => 'SPORA_APP_ENV',
             'app_name'                       => 'SPORA_APP_NAME',
             'log_level'                      => 'SPORA_LOG_LEVEL',
