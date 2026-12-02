@@ -228,14 +228,14 @@ final class PrincipalService
      * need owner/admin membership, or ordinary membership with the
      * group's opt-in for that action. Non-members never manage.
      */
-    public function mayManagePrincipal(int $callerUserId, ?\Spora\Models\Principal $principal, string $action): bool
+    public function mayManagePrincipal(int $callerUserId, ?Principal $principal, string $action): bool
     {
         $user = \Spora\Models\User::find($callerUserId);
         if ($user === null || $user->isAdmin()) {
             return $user !== null;
         }
 
-        if ($principal === null || $principal->type === \Spora\Models\Principal::TYPE_USER) {
+        if ($principal === null || $principal->type === Principal::TYPE_USER) {
             return $user->canCreateAgent();
         }
 
