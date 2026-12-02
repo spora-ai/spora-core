@@ -93,6 +93,15 @@ function consoleGateAgentController(): array
     return [$controller, $auth];
 }
 
+function makeToolConfigService(): Spora\Services\ToolConfigService
+{
+    return new Spora\Services\ToolConfigService(
+        new Spora\Core\SecurityManager(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)),
+        new Psr\Log\NullLogger(),
+        [Spora\Tools\CalculatorTool::class],
+    );
+}
+
 function consoleGateFullAgentController(): array
 {
     $auth = consoleGateAuthService()[0];
@@ -284,6 +293,65 @@ describe('creation permission bits', function (): void {
         $response = $controller->store(jsonRequest('POST', '/api/v1/agents', ['principal_id' => $principalId]));
 
         expect($response->getStatusCode())->toBe(422);
+    });
+
+    it('a locked group member cannot enable a tool', function (): void {
+        $principalService = new PrincipalService(new PrincipalResolver());
+        [$controller, $auth] = consoleGateFullAgentController();
+        $ownerId = $auth->register('cg-ck-towner@example.com', 'Password1!', 'O');
+        $groupService = new GroupService($principalService);
+        $groupId = (int) $groupService->createGroup($ownerId, 'ToolLocked', null)->id;
+        $principalId = (int) $principalService->principalForGroup($groupId)->id;
+        $memberId = $auth->register('cg-ck-tmember@example.com', 'Password1!', 'M');
+        Spora\Models\User::where('id', $memberId)->update(['roles_mask' => UserRole::CONSOLE]);
+        Capsule::table('group_memberships')->insert(['group_id' => $groupId, 'user_id' => $memberId, 'role' => 'member']);
+        $principalService->ensureUserPrincipal($memberId);
+        $agentRow = Capsule::table('agents')->insertGetId(['name' => 'G', 'principal_id' => $principalId, 'max_steps' => 10]);
+        simulateLoggedInSession($memberId, 'cg-ck-tmember@example.com');
+
+        $toolController = new Spora\Http\AgentToolController(
+            $auth,
+            new Tests\Unit\Http\StubAgentToolSettingsService(),
+            makeToolConfigService(),
+            principalService: $principalService,
+            principalResolver: new PrincipalResolver(),
+        );
+        $request = jsonRequest('POST', '/api/v1/agents/' . $agentRow . '/tools/calculator/enable');
+        $request->attributes->set('id', $agentRow);
+        $request->attributes->set('toolId', 'calculator');
+        $response = $toolController->enableTool($request);
+
+        expect($response->getStatusCode())->toBe(403);
+    });
+
+    it('an opted-in member can enable a tool', function (): void {
+        $principalService = new PrincipalService(new PrincipalResolver());
+        [$controller, $auth] = consoleGateFullAgentController();
+        $ownerId = $auth->register('cg-ck-towner2@example.com', 'Password1!', 'O');
+        $groupService = new GroupService($principalService);
+        $groupId = (int) $groupService->createGroup($ownerId, 'ToolOpen', null)->id;
+        Capsule::table('groups')->where('id', $groupId)->update(['allow_member_agent_edit' => 1]);
+        $principalId = (int) $principalService->principalForGroup($groupId)->id;
+        $memberId = $auth->register('cg-ck-tmember2@example.com', 'Password1!', 'M');
+        Spora\Models\User::where('id', $memberId)->update(['roles_mask' => UserRole::CONSOLE]);
+        Capsule::table('group_memberships')->insert(['group_id' => $groupId, 'user_id' => $memberId, 'role' => 'member']);
+        $principalService->ensureUserPrincipal($memberId);
+        $agentRow = Capsule::table('agents')->insertGetId(['name' => 'G', 'principal_id' => $principalId, 'max_steps' => 10]);
+        simulateLoggedInSession($memberId, 'cg-ck-tmember2@example.com');
+
+        $toolController = new Spora\Http\AgentToolController(
+            $auth,
+            new Tests\Unit\Http\StubAgentToolSettingsService(),
+            makeToolConfigService(),
+            principalService: $principalService,
+            principalResolver: new PrincipalResolver(),
+        );
+        $request = jsonRequest('POST', '/api/v1/agents/' . $agentRow . '/tools/calculator/enable');
+        $request->attributes->set('id', $agentRow);
+        $request->attributes->set('toolId', 'calculator');
+        $response = $toolController->enableTool($request);
+
+        expect($response->getStatusCode())->toBeIn([200, 201]);
     });
 
     it('a holder of CREATE_GROUP passes the group creation gate', function (): void {
