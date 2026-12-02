@@ -232,9 +232,18 @@ final class PrincipalService
     {
         $user = \Spora\Models\User::find($callerUserId);
 
+        // The owner of a personal agent always manages it: viewing an
+        // existing agent already proves ownership, and requiring the
+        // creation bit again would lock the owner out of their own
+        // agent. Only creating a new personal agent needs the bit.
+        $isOwnPersonalAgent = $principal !== null
+            && $principal->type === Principal::TYPE_USER
+            && (int) $principal->user_id === $callerUserId
+            && $action !== 'create';
+
         return $user !== null && ($user->isAdmin()
             || ($principal === null || $principal->type === Principal::TYPE_USER
-                ? $user->canCreateAgent()
+                ? $isOwnPersonalAgent || $user->canCreateAgent()
                 : $this->mayManageGroupPrincipal($callerUserId, $principal, $action)));
     }
 
