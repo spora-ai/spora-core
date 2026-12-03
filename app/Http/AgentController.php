@@ -35,6 +35,7 @@ use Throwable;
  */
 final class AgentController
 {
+    private const MSG_EDIT_FORBIDDEN = 'Editing agents is not allowed.';
     use JsonControllerHelpers;
 
     private const MSG_AGENT_NOT_FOUND = 'Agent not found.';
@@ -300,7 +301,7 @@ final class AgentController
         $editRefusal = $visibleAgent === null || $this->principalService === null
             || $this->principalService->mayManagePrincipal($userId, $visibleAgent->principal, 'edit')
             ? null
-            : $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+            : $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
 
         $earlyExit = $validationError
             ?? ($picturePayload instanceof JsonResponse ? $picturePayload : null)
@@ -311,10 +312,10 @@ final class AgentController
             return $earlyExit;
         }
 
-        $agent = $this->patchWithRecheckedEditPermission($agentId, $userId, $data);
-        $patched = $agent instanceof JsonResponse
-            ? $agent
-            : ($agent === null ? $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND) : $agent);
+        $patched = $this->patchWithRecheckedEditPermission($agentId, $userId, $data);
+        if ($patched === null) {
+            $patched = $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
+        }
         if ($patched instanceof JsonResponse) {
             return $patched;
         }
@@ -349,7 +350,7 @@ final class AgentController
                 return $this->agentService->updateAgent($agentId, $userId, $data);
             });
         } catch (EditPermissionLostException) {
-            return $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+            return $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
         }
     }
 

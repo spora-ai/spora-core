@@ -27,6 +27,7 @@ use Symfony\Component\HttpFoundation\Response;
  */
 final class AgentOverrideController
 {
+    private const MSG_EDIT_FORBIDDEN = 'Editing agents is not allowed.';
     use JsonControllerHelpers;
     use AgentControllerToolHelpers;
 
@@ -81,17 +82,12 @@ final class AgentOverrideController
         }
 
         try {
-            $body = $this->decodeJson($request);
-        } catch (JsonException) {
-            return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
-        }
-
-        $settings = isset($body['settings']) && is_array($body['settings']) ? $body['settings'] : $body;
-
-        try {
-            $masked = $this->agentService->putOverride($agentId, $userId, $toolClass, $settings);
+            $masked = $this->putOverrideWithRecheck($request, $agentId, $userId, $toolClass);
         } catch (EditPermissionLostException) {
-            return $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+            return $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
+        }
+        if ($masked instanceof JsonResponse) {
+            return $masked;
         }
 
         return new JsonResponse(['data' => ['settings' => $masked]]);
@@ -116,7 +112,7 @@ final class AgentOverrideController
         try {
             $this->agentService->deleteOverride($agentId, $userId, $toolClass);
         } catch (EditPermissionLostException) {
-            return $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+            return $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
         }
 
         return new JsonResponse(['data' => ['deleted' => true]]);
@@ -159,17 +155,67 @@ final class AgentOverrideController
         }
 
         try {
+            $result = $this->patchOperationWithRecheck($request, $agentId, $userId, $toolClass, $operation);
+        } catch (EditPermissionLostException) {
+            return $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
+        }
+        if ($result instanceof JsonResponse) {
+            return $result;
+        }
+
+        return new JsonResponse(['data' => $result]);
+    }
+    /**
+     * Decode, permission-check and write a tool override, keeping the
+     * endpoint's own return count under the S1142 ceiling.
+     *
+     * @return array<string, mixed>|JsonResponse
+     */
+    private function putOverrideWithRecheck(Request $request, int $agentId, int $userId, string $toolClass): array|JsonResponse
+    {
+        $decoded = $this->decodeBodyOrPermission($request, $agentId, $userId);
+        if ($decoded instanceof JsonResponse) {
+            return $decoded;
+        }
+
+        $settings = isset($decoded['settings']) && is_array($decoded['settings']) ? $decoded['settings'] : $decoded;
+
+        return $this->agentService->putOverride($agentId, $userId, $toolClass, $settings);
+    }
+
+    /**
+     * @return array<string, mixed>|JsonResponse
+     */
+    private function patchOperationWithRecheck(Request $request, int $agentId, int $userId, string $toolClass, string $operation): array|JsonResponse
+    {
+        $body = $this->decodeBodyOrPermission($request, $agentId, $userId);
+        if ($body instanceof JsonResponse) {
+            return $body;
+        }
+
+        return $this->agentService->patchOperationOverride($agentId, $userId, $toolClass, $operation, $body);
+    }
+
+    /**
+     * Decode and permission-check, collapsing both refusals into one
+     * early-exit so each endpoint stays under the 3-return ceiling.
+     *
+     * @return array<string, mixed>|JsonResponse
+     */
+    private function decodeBodyOrPermission(Request $request, int $agentId, int $userId): array|JsonResponse
+    {
+        try {
             $body = $this->decodeJson($request);
         } catch (JsonException) {
             return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
         }
 
-        try {
-            $result = $this->agentService->patchOperationOverride($agentId, $userId, $toolClass, $operation, $body);
-        } catch (EditPermissionLostException) {
-            return $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+        $refusal = $this->requireEditPermission($userId, $agentId, $this->principalService, $this->principalResolver);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
-        return new JsonResponse(['data' => $result]);
+        return $body;
     }
+
 }
