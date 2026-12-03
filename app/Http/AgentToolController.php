@@ -26,9 +26,9 @@ use Symfony\Component\HttpFoundation\Response;
  */
 final class AgentToolController
 {
-    private const MSG_EDIT_FORBIDDEN = 'Editing agents is not allowed.';
     use JsonControllerHelpers;
     use AgentControllerToolHelpers;
+    private const MSG_EDIT_FORBIDDEN = 'Editing agents is not allowed.';
     private const MSG_AGENT_NOT_FOUND = 'Agent not found.';
 
     public function __construct(
@@ -55,17 +55,18 @@ final class AgentToolController
             return $earlyExit;
         }
 
+        $result = null;
         try {
             $result = $this->agentService->enableTool($agentId, $userId, $toolClass);
             if (array_key_exists('error', $result)) {
                 $result = null;
             }
         } catch (EditPermissionLostException) {
-            return $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
+            $result = $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
         }
 
-        if ($result === null) {
-            return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
+        if ($result === null || $result instanceof JsonResponse) {
+            return $result instanceof JsonResponse ? $result : $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
         }
 
         $isIdempotent = array_key_exists('is_idempotent', $result);

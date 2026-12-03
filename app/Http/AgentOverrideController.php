@@ -27,9 +27,9 @@ use Symfony\Component\HttpFoundation\Response;
  */
 final class AgentOverrideController
 {
-    private const MSG_EDIT_FORBIDDEN = 'Editing agents is not allowed.';
     use JsonControllerHelpers;
     use AgentControllerToolHelpers;
+    private const MSG_EDIT_FORBIDDEN = 'Editing agents is not allowed.';
 
     private const MSG_AGENT_NOT_FOUND = 'Agent not found.';
     private const MSG_INVALID_JSON = 'Request body must be valid JSON.';
@@ -81,10 +81,11 @@ final class AgentOverrideController
             return $earlyExit;
         }
 
+        $masked = null;
         try {
             $masked = $this->putOverrideWithRecheck($request, $agentId, $userId, $toolClass);
         } catch (EditPermissionLostException) {
-            return $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
+            $masked = $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
         }
         if ($masked instanceof JsonResponse) {
             return $masked;
@@ -154,10 +155,11 @@ final class AgentOverrideController
             return $earlyExit;
         }
 
+        $result = null;
         try {
             $result = $this->patchOperationWithRecheck($request, $agentId, $userId, $toolClass, $operation);
         } catch (EditPermissionLostException) {
-            return $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
+            $result = $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
         }
         if ($result instanceof JsonResponse) {
             return $result;

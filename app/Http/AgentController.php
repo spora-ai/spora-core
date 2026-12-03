@@ -35,8 +35,8 @@ use Throwable;
  */
 final class AgentController
 {
-    private const MSG_EDIT_FORBIDDEN = 'Editing agents is not allowed.';
     use JsonControllerHelpers;
+    private const MSG_EDIT_FORBIDDEN = 'Editing agents is not allowed.';
 
     private const MSG_AGENT_NOT_FOUND = 'Agent not found.';
 
