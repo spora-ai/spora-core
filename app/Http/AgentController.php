@@ -17,6 +17,7 @@ use Spora\Services\AgentResourceContext;
 use Spora\Services\AgentServiceInterface;
 use Spora\Services\AgentStepCap;
 use Spora\Services\Exceptions\AgentNotFoundException;
+use Spora\Services\Exceptions\EditPermissionLostException;
 use Spora\Services\PrincipalResolver;
 use Spora\Services\PrincipalService;
 use Spora\Services\ToolIconResolver;
@@ -323,7 +324,11 @@ final class AgentController
             return $earlyExit;
         }
 
-        $agent = $this->agentService->updateAgent($agentId, $userId, $data);
+        try {
+            $agent = $this->patchWithRecheckedEditPermission($agentId, $userId, $data);
+        } catch (EditPermissionLostException) {
+            return $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+        }
         if ($agent === null) {
             return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
         }
@@ -331,6 +336,31 @@ final class AgentController
         $this->applyProfilePictureUpdate($agentId, $picturePayload);
 
         return $agent;
+    }
+
+    /**
+     * The write with a re-check of edit rights against the row's current
+     * principal, inside the same transaction that holds the row lock.
+     * A concurrent transfer that removes edit rights rolls the write
+     * back with {@see EditPermissionLostException} instead of
+     * committing an edit the caller lost the right to make.
+     */
+    private function patchWithRecheckedEditPermission(int $agentId, int $userId, array $data): ?Agent
+    {
+        return Capsule::connection()->transaction(function () use ($agentId, $userId, $data) {
+            $row = Capsule::table('agents')->where('id', $agentId)->lockForUpdate()->first();
+            // No row (stubbed service in tests): the service owns the
+            // visibility answer, so there is nothing to re-check against.
+            if ($row !== null) {
+                $principal = \Spora\Models\Principal::find((int) $row->principal_id);
+                if ($this->principalService !== null
+                    && !$this->principalService->mayManagePrincipal($userId, $principal, 'edit')) {
+                    throw new EditPermissionLostException();
+                }
+            }
+
+            return $this->agentService->updateAgent($agentId, $userId, $data);
+        });
     }
 
     /**
