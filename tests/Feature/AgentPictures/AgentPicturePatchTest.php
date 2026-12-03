@@ -304,3 +304,36 @@ test('PATCH /agents/{id} with an invalid picture key does not overwrite the agen
     $agent = \Spora\Models\Agent::query()->find(15);
     expect($agent->name)->toBe('Original');
 });
+
+test('PATCH /agents/{id} writes profile_picture inside the agents-row transaction', function (): void {
+    $userId = bootAuth(bootAuthLayer());
+    seedProfilePictureAgent(20, $userId);
+
+    $pictureInTransaction = [];
+    $connection = \Illuminate\Database\Capsule\Manager::connection();
+    $previousDispatcher = $connection->getEventDispatcher();
+    $dispatcher = new \Illuminate\Events\Dispatcher();
+    $connection->setEventDispatcher($dispatcher);
+    $dispatcher->listen(\Illuminate\Database\Events\QueryExecuted::class, function (\Illuminate\Database\Events\QueryExecuted $event) use (&$pictureInTransaction): void {
+        if (str_contains($event->sql, 'agent_pictures')) {
+            $pictureInTransaction[] = $event->connection->getPdo()->inTransaction();
+        }
+    });
+
+    try {
+        $resp = patchProfilePicture(20, [
+            'name' => 'Tx',
+            'profile_picture' => ['archetype' => 'researcher', 'palette_key' => 'violet'],
+        ]);
+    } finally {
+        if ($previousDispatcher === null) {
+            $connection->unsetEventDispatcher();
+        } else {
+            $connection->setEventDispatcher($previousDispatcher);
+        }
+    }
+
+    expect($resp->getStatusCode())->toBe(200);
+    expect($pictureInTransaction)->not->toBeEmpty();
+    expect(array_unique($pictureInTransaction))->toBe([true]);
+});

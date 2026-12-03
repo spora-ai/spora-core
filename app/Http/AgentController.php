@@ -275,9 +275,9 @@ final class AgentController
      *
      * The `profile_picture` payload is validated *before* the agents-row
      * write so an invalid picture never partially overwrites the name /
-     * description / system_prompt. The picture update itself runs after
-     * the agents row is written, so a throw there leaves the row already
-     * updated.
+     * description / system_prompt. The picture write shares the row lock
+     * and transaction with the agents-row write, so a transfer that
+     * revokes edit rights cannot land between the two.
      */
     private function applyAgentPatch(int $agentId, int $userId, array $body): Agent|JsonResponse
     {
@@ -312,15 +312,13 @@ final class AgentController
             return $earlyExit;
         }
 
-        $patched = $this->patchWithRecheckedEditPermission($agentId, $userId, $data);
+        $patched = $this->patchWithRecheckedEditPermission($agentId, $userId, $data, $picturePayload);
         if ($patched === null) {
             $patched = $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
         }
         if ($patched instanceof JsonResponse) {
             return $patched;
         }
-
-        $this->applyProfilePictureUpdate($agentId, $picturePayload);
 
         return $patched;
     }
@@ -330,12 +328,13 @@ final class AgentController
      * principal, inside the same transaction that holds the row lock.
      * A concurrent transfer that removes edit rights rolls the write
      * back with {@see EditPermissionLostException} instead of
-     * committing an edit the caller lost the right to make.
+     * committing an edit the caller lost the right to make. The picture
+     * write shares that transaction for the same reason.
      */
-    private function patchWithRecheckedEditPermission(int $agentId, int $userId, array $data): Agent|JsonResponse|null
+    private function patchWithRecheckedEditPermission(int $agentId, int $userId, array $data, array $picture): Agent|JsonResponse|null
     {
         try {
-            return Capsule::connection()->transaction(function () use ($agentId, $userId, $data) {
+            return Capsule::connection()->transaction(function () use ($agentId, $userId, $data, $picture) {
                 $row = Capsule::table('agents')->where('id', $agentId)->lockForUpdate()->first();
                 // No row (stubbed service in tests): the service owns the
                 // visibility answer, so there is nothing to re-check against.
@@ -347,7 +346,12 @@ final class AgentController
                     }
                 }
 
-                return $this->agentService->updateAgent($agentId, $userId, $data);
+                $patched = $this->agentService->updateAgent($agentId, $userId, $data);
+                if ($patched !== null) {
+                    $this->applyProfilePictureUpdate($agentId, $picture);
+                }
+
+                return $patched;
             });
         } catch (EditPermissionLostException) {
             return $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);

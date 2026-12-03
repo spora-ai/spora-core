@@ -98,7 +98,7 @@ final class AgentToolSettingsService implements AgentToolSettingsServiceInterfac
             $row = Capsule::table('agents')->where('id', $agentId)->first();
         }
 
-        return $row !== null ? Principal::find((int) $row['principal_id']) : null;
+        return $row !== null ? Principal::find((int) $row->principal_id) : null;
     }
 
     public function enableTool(int $agentId, int $userId, string $toolClass): array
