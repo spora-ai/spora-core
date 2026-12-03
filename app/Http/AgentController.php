@@ -312,11 +312,11 @@ final class AgentController
         }
 
         $agent = $this->patchWithRecheckedEditPermission($agentId, $userId, $data);
-        if ($agent instanceof JsonResponse) {
-            return $agent;
-        }
-        if ($agent === null) {
-            return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
+        $patched = $agent instanceof JsonResponse
+            ? $agent
+            : ($agent === null ? $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND) : $agent);
+        if ($patched instanceof JsonResponse) {
+            return $patched;
         }
 
         $this->applyProfilePictureUpdate($agentId, $picturePayload);
