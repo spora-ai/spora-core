@@ -7,6 +7,7 @@ namespace Spora\Http;
 use JsonException;
 use Spora\Auth\AuthService;
 use Spora\Services\AgentToolSettingsServiceInterface;
+use Spora\Services\Exceptions\EditPermissionLostException;
 use Spora\Services\PrincipalResolver;
 use Spora\Services\PrincipalService;
 use Spora\Services\ToolConfigService;
@@ -87,7 +88,11 @@ final class AgentOverrideController
 
         $settings = isset($body['settings']) && is_array($body['settings']) ? $body['settings'] : $body;
 
-        $masked = $this->agentService->putOverride($agentId, $userId, $toolClass, $settings);
+        try {
+            $masked = $this->agentService->putOverride($agentId, $userId, $toolClass, $settings);
+        } catch (EditPermissionLostException) {
+            return $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+        }
 
         return new JsonResponse(['data' => ['settings' => $masked]]);
     }
@@ -108,7 +113,11 @@ final class AgentOverrideController
             return $earlyExit;
         }
 
-        $this->agentService->deleteOverride($agentId, $userId, $toolClass);
+        try {
+            $this->agentService->deleteOverride($agentId, $userId, $toolClass);
+        } catch (EditPermissionLostException) {
+            return $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+        }
 
         return new JsonResponse(['data' => ['deleted' => true]]);
     }
@@ -155,7 +164,11 @@ final class AgentOverrideController
             return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
         }
 
-        $result = $this->agentService->patchOperationOverride($agentId, $userId, $toolClass, $operation, $body);
+        try {
+            $result = $this->agentService->patchOperationOverride($agentId, $userId, $toolClass, $operation, $body);
+        } catch (EditPermissionLostException) {
+            return $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+        }
 
         return new JsonResponse(['data' => $result]);
     }

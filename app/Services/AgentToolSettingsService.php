@@ -55,8 +55,10 @@ final class AgentToolSettingsService implements AgentToolSettingsServiceInterfac
         ?PrincipalResolver $principalResolver = null,
         ?LLMConfigPreferences $preferences = null,
         ?ToolConfigSchemaInspector $schema = null,
+        private readonly ?PrincipalService $principalService = null,
     ) {
         $this->principalResolver  = $principalResolver ?? new PrincipalResolver();
+        $this->principalService   = $principalService ?? new PrincipalService($this->principalResolver);
         $this->schema = $schema ?? new ToolConfigSchemaInspector(principalResolver: $this->principalResolver);
         $this->instanceResolver   = new AgentToolInstanceResolver();
         $preferences             = $preferences ?? new LLMConfigPreferences();
@@ -69,12 +71,49 @@ final class AgentToolSettingsService implements AgentToolSettingsServiceInterfac
         $this->operationsResolver = new AgentToolOperationsResolver($this->instanceResolver, $this->overrideResolver, $this->principalResolver);
     }
 
+    /**
+     * Recheck edit permission against the row's current principal inside
+     * the caller's write transaction (the row lock is held by the outer
+     * transaction in {@see enableToolResult()} and siblings share that
+     * shape). Skipped for the pre-gate test path that runs without the
+     * transaction wrapping.
+     */
+    private function assertEditStillAllowed(int $agentId, int $userId): void
+    {
+        if ($this->principalService === null) {
+            return;
+        }
+        $principal = $this->principalForAgentRow($agentId);
+        if (!$this->principalService->mayManagePrincipal($userId, $principal, 'edit')) {
+            throw new EditPermissionLostException();
+        }
+    }
+
+    private function principalForAgentRow(int $agentId): ?Principal
+    {
+        if (Capsule::connection()->getPdo()->inTransaction()) {
+            $row = Capsule::table('agents')->where('id', $agentId)->lockForUpdate()->first();
+        } else {
+            $row = Capsule::table('agents')->where('id', $agentId)->first();
+        }
+
+        return $row !== null ? Principal::find((int) $row['principal_id']) : null;
+    }
+
     public function enableTool(int $agentId, int $userId, string $toolClass): array
     {
         if (!$this->isAgentVisibleTo($agentId, $userId)) {
             return ['error' => 'NOT_FOUND'];
         }
 
+        return $this->atomically($agentId, $userId, fn() => $this->enableToolWrite($agentId, $userId, $toolClass));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function enableToolWrite(int $agentId, int $userId, string $toolClass): array
+    {
         $existing = AgentTool::where('agent_id', $agentId)
             ->where('tool_class', $toolClass)
             ->first();
@@ -144,9 +183,35 @@ final class AgentToolSettingsService implements AgentToolSettingsServiceInterfac
             return;
         }
 
+        $this->atomically($agentId, $userId, function () use ($agentId, $toolClass): void {
+            $this->disableToolWrite($agentId, $toolClass);
+        });
+    }
+
+    private function disableToolWrite(int $agentId, string $toolClass): void
+    {
         AgentTool::where('agent_id', $agentId)
             ->where('tool_class', $toolClass)
             ->delete();
+    }
+
+    /**
+     * Run a tool write inside one transaction that holds the agent row
+     * lock and re-verifies edit permission against the row's current
+     * principal before the write runs. A concurrent transfer that
+     * removes edit rights rolls the write back.
+     *
+     * @template T
+     * @param callable(): T $write
+     * @return T
+     */
+    private function atomically(int $agentId, int $userId, callable $write): mixed
+    {
+        return Capsule::connection()->transaction(function () use ($agentId, $userId, $write) {
+            $this->assertEditStillAllowed($agentId, $userId);
+
+            return $write();
+        });
     }
 
     public function getToolStatus(int $agentId, int $userId, string $toolClass): ?array
@@ -207,12 +272,14 @@ final class AgentToolSettingsService implements AgentToolSettingsServiceInterfac
 
     public function putOverride(int $agentId, int $userId, string $toolClass, array $settings): array
     {
-        return $this->overrideResolver->putOverride($agentId, $userId, $toolClass, $settings);
+        return $this->atomically($agentId, $userId, fn() => $this->overrideResolver->putOverride($agentId, $userId, $toolClass, $settings));
     }
 
     public function deleteOverride(int $agentId, int $userId, string $toolClass): void
     {
-        $this->overrideResolver->deleteOverride($agentId, $userId, $toolClass);
+        $this->atomically($agentId, $userId, function () use ($agentId, $userId, $toolClass): void {
+            $this->overrideResolver->deleteOverride($agentId, $userId, $toolClass);
+        });
     }
 
     public function getToolsOperations(int $agentId, int $userId): ?array
@@ -227,7 +294,7 @@ final class AgentToolSettingsService implements AgentToolSettingsServiceInterfac
 
     public function patchOperationOverride(int $agentId, int $userId, string $toolClass, string $operation, array $data): array
     {
-        return $this->operationsResolver->patchOperationOverride($agentId, $userId, $toolClass, $operation, $data);
+        return $this->atomically($agentId, $userId, fn() => $this->operationsResolver->patchOperationOverride($agentId, $userId, $toolClass, $operation, $data));
     }
 
     /**

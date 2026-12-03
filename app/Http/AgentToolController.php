@@ -6,6 +6,7 @@ namespace Spora\Http;
 
 use Spora\Auth\AuthService;
 use Spora\Services\AgentToolSettingsServiceInterface;
+use Spora\Services\Exceptions\EditPermissionLostException;
 use Spora\Services\PrincipalResolver;
 use Spora\Services\PrincipalService;
 use Spora\Services\ToolConfigService;
@@ -53,7 +54,11 @@ final class AgentToolController
             return $earlyExit;
         }
 
-        $result = $this->agentService->enableTool($agentId, $userId, $toolClass);
+        try {
+            $result = $this->agentService->enableTool($agentId, $userId, $toolClass);
+        } catch (EditPermissionLostException) {
+            return $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+        }
 
         if (array_key_exists('error', $result)) {
             return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
@@ -83,7 +88,11 @@ final class AgentToolController
             return $earlyExit;
         }
 
-        $this->agentService->disableTool($agentId, $userId, $toolClass);
+        try {
+            $this->agentService->disableTool($agentId, $userId, $toolClass);
+        } catch (EditPermissionLostException) {
+            return $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+        }
 
         return new JsonResponse(['data' => ['deleted' => true]]);
     }
