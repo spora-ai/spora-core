@@ -322,7 +322,7 @@ final class AgentController
 
         $this->applyProfilePictureUpdate($agentId, $picturePayload);
 
-        return $agent;
+        return $patched;
     }
 
     /**
