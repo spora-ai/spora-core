@@ -238,11 +238,17 @@ final class PrincipalService
         $isOwnPersonal = $principal->type === Principal::TYPE_USER
             && (int) $principal->user_id === $callerUserId;
 
-        return $user !== null && ($user->isAdmin() || ($isOwnPersonal
-            ? $action !== 'create' || $user->canCreateAgent()
-            : ($principal->type === Principal::TYPE_USER
-                ? false
-                : $this->mayManageGroupPrincipal($callerUserId, $principal, $action))));
+        if ($user === null || $user->isAdmin()) {
+            return $user !== null;
+        }
+
+        if ($isOwnPersonal) {
+            return $action !== 'create' || $user->canCreateAgent();
+        }
+
+        return $principal->type === Principal::TYPE_USER
+            ? false
+            : $this->mayManageGroupPrincipal($callerUserId, $principal, $action);
     }
 
     private function mayManageGroupPrincipal(int $callerUserId, Principal $principal, string $action): bool

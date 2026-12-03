@@ -149,22 +149,6 @@ final class AgentController
      * agents gate on membership: owner/admin always, ordinary members only
      * when the group has opted in. Non-members never reach either path.
      */
-    private function mayCreateAgent(int $userId, ?\Spora\Models\Principal $principal): bool
-    {
-        $user = \Spora\Models\User::find($userId);
-        if ($user === null || $user->isAdmin()) {
-            return $user !== null;
-        }
-
-        if ($this->principalService === null) {
-            // Legacy test wiring without the service: no group context,
-            // so the bit is the only gate that can apply.
-            return $user->canCreateAgent();
-        }
-
-        return $this->principalService->mayManagePrincipal($userId, $principal, 'create');
-    }
-
     private function createAgentFromBody(int $userId, array $body): JsonResponse
     {
         $principalId = $this->resolvePrincipalIdForCreate($userId, $body);
@@ -173,7 +157,10 @@ final class AgentController
         $validator = new AgentCreationValidator($this->stepCap);
         $data = $validator->buildData($name, $body);
         $createPrincipal = $principalId !== null ? \Spora\Models\Principal::find($principalId) : null;
-        $creationRefusal = !$this->mayCreateAgent($userId, $createPrincipal)
+        $mayCreate = $this->principalService !== null
+            ? $this->principalService->mayManagePrincipal($userId, $createPrincipal, 'create')
+            : (\Spora\Models\User::find($userId)?->canCreateAgent() ?? false);
+        $creationRefusal = !$mayCreate
             ? $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN)
             : null;
         $earlyExit = $creationRefusal ?? $validator->validate($name, $body, $principalId, $data);
@@ -324,10 +311,9 @@ final class AgentController
             return $earlyExit;
         }
 
-        try {
-            $agent = $this->patchWithRecheckedEditPermission($agentId, $userId, $data);
-        } catch (EditPermissionLostException) {
-            return $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+        $agent = $this->patchWithRecheckedEditPermission($agentId, $userId, $data);
+        if ($agent instanceof JsonResponse) {
+            return $agent;
         }
         if ($agent === null) {
             return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
@@ -345,33 +331,28 @@ final class AgentController
      * back with {@see EditPermissionLostException} instead of
      * committing an edit the caller lost the right to make.
      */
-    private function patchWithRecheckedEditPermission(int $agentId, int $userId, array $data): ?Agent
+    private function patchWithRecheckedEditPermission(int $agentId, int $userId, array $data): Agent|JsonResponse|null
     {
-        return Capsule::connection()->transaction(function () use ($agentId, $userId, $data) {
-            $row = Capsule::table('agents')->where('id', $agentId)->lockForUpdate()->first();
-            // No row (stubbed service in tests): the service owns the
-            // visibility answer, so there is nothing to re-check against.
-            if ($row !== null) {
-                $principal = \Spora\Models\Principal::find((int) $row->principal_id);
-                if ($this->principalService !== null
-                    && !$this->principalService->mayManagePrincipal($userId, $principal, 'edit')) {
-                    throw new EditPermissionLostException();
+        try {
+            return Capsule::connection()->transaction(function () use ($agentId, $userId, $data) {
+                $row = Capsule::table('agents')->where('id', $agentId)->lockForUpdate()->first();
+                // No row (stubbed service in tests): the service owns the
+                // visibility answer, so there is nothing to re-check against.
+                if ($row !== null) {
+                    $principal = \Spora\Models\Principal::find((int) $row->principal_id);
+                    if ($this->principalService !== null
+                        && !$this->principalService->mayManagePrincipal($userId, $principal, 'edit')) {
+                        throw new EditPermissionLostException();
+                    }
                 }
-            }
 
-            return $this->agentService->updateAgent($agentId, $userId, $data);
-        });
+                return $this->agentService->updateAgent($agentId, $userId, $data);
+            });
+        } catch (EditPermissionLostException) {
+            return $this->error('FORBIDDEN', 'Editing agents is not allowed.', Response::HTTP_FORBIDDEN);
+        }
     }
 
-    /**
-     * A provider reference is only usable when the configuration is
-     * global or owned by the agent's own principal: a private
-     * configuration belongs to the principal that pays for it, and
-     * pointing an agent at another principal's would spend their
-     * provider account.
-     *
-     * @param array<string, mixed> $data
-     */
     /**
      * Coerce the boolean-flag PATCH fields (is_pinned / is_archived) to
      * real bools. Booleans arrive as either real bools or boolean-strings
