@@ -8,9 +8,11 @@ use Illuminate\Database\Capsule\Manager as Capsule;
 use Spora\Models\Agent;
 use Spora\Models\AgentTool;
 use Spora\Models\AgentToolOverride;
+use Spora\Models\Principal;
 use Spora\Services\Agents\AgentToolInstanceResolver;
 use Spora\Services\Agents\AgentToolOperationsResolver;
 use Spora\Services\Agents\AgentToolOverrideResolver;
+use Spora\Services\Exceptions\EditPermissionLostException;
 
 /**
  * Tool enablement, per-agent settings overrides, and per-operation overrides.
@@ -58,7 +60,6 @@ final class AgentToolSettingsService implements AgentToolSettingsServiceInterfac
         private readonly ?PrincipalService $principalService = null,
     ) {
         $this->principalResolver  = $principalResolver ?? new PrincipalResolver();
-        $this->principalService   = $principalService ?? new PrincipalService($this->principalResolver);
         $this->schema = $schema ?? new ToolConfigSchemaInspector(principalResolver: $this->principalResolver);
         $this->instanceResolver   = new AgentToolInstanceResolver();
         $preferences             = $preferences ?? new LLMConfigPreferences();
