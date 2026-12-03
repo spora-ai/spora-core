@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Spora\Services;
 
-use Delight\Auth\Role;
 use Delight\Auth\Status;
 use Illuminate\Support\Carbon;
+use InvalidArgumentException;
+use Spora\Auth\Exceptions\EmailTakenException;
+use Spora\Auth\UserRole;
 use Spora\Models\Principal;
 use Spora\Models\User;
 use Spora\Services\UserPictures\UserPictureService;
@@ -17,14 +19,6 @@ use Spora\Services\UserPictures\UserPictureService;
  */
 final class UserService implements UserServiceInterface
 {
-    private const ROLE_MAP = [
-        'ADMIN'       => Role::ADMIN,
-        'AUTHOR'      => Role::AUTHOR,
-        'CONSULTANT'  => Role::CONSULTANT,
-        'COORDINATOR' => Role::COORDINATOR,
-        'MODERATOR'   => Role::MODERATOR,
-    ];
-
     /**
      * `$userPictures` is nullable so a caller that does not care about the
      * avatar column can leave it out — `serializeUser()` skips the lookup
@@ -80,6 +74,10 @@ final class UserService implements UserServiceInterface
             return null;
         }
 
+        if (array_key_exists('email', $data)) {
+            $this->applyEmailChange($user, (string) $data['email']);
+        }
+
         if (array_key_exists('username', $data)) {
             $user->username = $data['username'] !== '' ? (string) $data['username'] : null;
         }
@@ -88,6 +86,43 @@ final class UserService implements UserServiceInterface
             $user->name = $data['name'] !== '' ? (string) $data['name'] : null;
         }
 
+        $this->applyStatusChanges($user, $data);
+
+        try {
+            $user->save();
+        } catch (\Illuminate\Database\QueryException $e) {
+            // A concurrent email change can pass the pre-check above and hit
+            // the users.email unique index instead, which the controller maps
+            // to the same 409.
+            if (self::isEmailUniqueViolation($e)) {
+                throw new EmailTakenException('A user with that email address already exists.');
+            }
+            throw $e;
+        }
+
+        return ['user' => $this->serializeUser($user)];
+    }
+
+    private function applyEmailChange(User $user, string $email): void
+    {
+        $email = strtolower(trim($email));
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            throw new InvalidArgumentException('The provided email address is invalid.');
+        }
+        if ($email === strtolower((string) $user->email)) {
+            return;
+        }
+        if (User::whereRaw('LOWER(email) = ?', [$email])->where('id', '!=', $user->id)->exists()) {
+            throw new EmailTakenException('A user with that email address already exists.');
+        }
+        $user->email = $email;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function applyStatusChanges(User $user, array $data): void
+    {
         if (array_key_exists('suspended', $data)) {
             // The account state lives in `status`; the auth library keeps
             // `force_logout` as the revocation counter it compares against
@@ -103,10 +138,16 @@ final class UserService implements UserServiceInterface
         if (array_key_exists('verified', $data)) {
             $user->verified = $data['verified'] ? 1 : 0;
         }
+    }
 
-        $user->save();
+    private static function isEmailUniqueViolation(\Illuminate\Database\QueryException $e): bool
+    {
+        $message = strtolower($e->getMessage());
+        if (!str_contains($message, 'email') || (!str_contains($message, 'unique') && !str_contains($message, 'duplicate'))) {
+            return false;
+        }
 
-        return ['user' => $this->serializeUser($user)];
+        return str_contains($message, 'users.email') || str_contains($message, 'users_email_unique') || str_contains($message, "unique constraint failed");
     }
 
     public function deleteUser(int $userId): bool
@@ -128,7 +169,7 @@ final class UserService implements UserServiceInterface
             return null;
         }
 
-        $roleValue = self::ROLE_MAP[strtoupper($role)] ?? null;
+        $roleValue = UserRole::bitFor($role);
         if ($roleValue === null) {
             return null;
         }
@@ -146,7 +187,7 @@ final class UserService implements UserServiceInterface
             return null;
         }
 
-        $roleValue = self::ROLE_MAP[strtoupper($role)] ?? null;
+        $roleValue = UserRole::bitFor($role);
         if ($roleValue === null) {
             return null;
         }
@@ -165,7 +206,7 @@ final class UserService implements UserServiceInterface
         }
 
         $roles = [];
-        foreach (self::ROLE_MAP as $name => $value) {
+        foreach (UserRole::MAP as $name => $value) {
             if ($user->hasRole($value)) {
                 $roles[] = $name;
             }
@@ -268,7 +309,7 @@ final class UserService implements UserServiceInterface
     private function serializeUser(User $user): array
     {
         $roles = [];
-        foreach (self::ROLE_MAP as $name => $value) {
+        foreach (UserRole::MAP as $name => $value) {
             if ($user->hasRole($value)) {
                 $roles[] = $name;
             }

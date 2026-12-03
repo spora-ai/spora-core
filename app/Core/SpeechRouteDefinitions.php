@@ -10,7 +10,6 @@ use Spora\Http\SpeechCapabilityController;
 use Spora\Http\SpeechPreferenceController;
 use Spora\Http\SpeechProviderConfigController;
 use Spora\Http\SpeechTranscribeController;
-use Spora\OpenApi\RouteSpecCollector;
 
 /**
  * Routes for the speech-to-text HTTP surface.
@@ -45,7 +44,7 @@ use Spora\OpenApi\RouteSpecCollector;
  */
 final class SpeechRouteDefinitions
 {
-    public static function register(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    public static function register(RouteCollectorInterface $r): void
     {
         // GET capability endpoint is auth-only (matches /media/allowed-types
         // — read-only state, no CSRF required).

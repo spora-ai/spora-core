@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Delight\Auth\Role;
 use Spora\AgentTemplates\AgentTemplateImporter;
 use Spora\Auth\AuthService;
+use Spora\Auth\UserRole;
 use Spora\Console\Commands\SeedCommand;
 use Spora\Core\Config;
 use Spora\Core\Database;
@@ -71,7 +72,7 @@ it('runs the seeder and reports success', function (): void {
     // Side effect: the admin user was created.
     $user = Spora\Models\User::where('email', 'admin@spora.local')->firstOrFail();
     expect($user->verified)->toBe(1)
-        ->and($user->roles_mask)->toBe(Role::ADMIN);
+        ->and($user->roles_mask)->toBe(Role::ADMIN | UserRole::DEFAULT_BUNDLE);
 });
 
 it('generates a fresh storage/secret.key on first run', function (): void {

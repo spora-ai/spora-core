@@ -36,11 +36,15 @@ final class ConfigController
     {
         return new JsonResponse([
             'allow_registration'     => $this->config->getBool('SPORA_ALLOW_REGISTRATION'),
-            // The SPA uses this to decide whether non-admin users see a
-            // "Create group" affordance on MyGroupsPage — the server
-            // enforces the gate independently via the route middleware list
-            // in {@see \Spora\Core\RouteDefinitions}.
+            // The SPA uses these to decide whether non-admin users see
+            // "Create group" / "Create agent" affordances — the server
+            // enforces the gates independently via the route middleware
+            // list and the controller checks in
+            // {@see \Spora\Core\RouteDefinitions}.
             'allow_group_creation'  => $this->config->getBool('SPORA_ALLOW_GROUP_CREATION'),
+            'allow_agent_creation'  => $this->config->getBool('SPORA_ALLOW_AGENT_CREATION'),
+            'allow_agent_edit'      => $this->config->getBool('SPORA_ALLOW_AGENT_EDIT'),
+            'allow_agent_deletion'  => $this->config->getBool('SPORA_ALLOW_AGENT_DELETION'),
             'plugin_install_enabled' => $this->config->getBool('SPORA_PLUGIN_INSTALL_ENABLED'),
             'plugin_catalog_enabled' => $this->config->getBool('SPORA_PLUGIN_CATALOG_ENABLED'),
             // The SPA gates the agent's API keys section on this. It mirrors

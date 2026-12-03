@@ -236,12 +236,13 @@ final class Kernel implements KernelInterface
         $config = $this->container->get(Config::class);
         return new Router(
             $this->container,
-            function (MiddlewareRouteCollector $r) use ($config): void {
-                RouteDefinitions::register($r, $config);
+            function (RouteCollectorInterface $r) use ($config): void {
+                $gated = new ConsoleRouteCollector($r);
+                RouteDefinitions::register($gated, $config);
                 // PluginLoader::registerRoutes() is the single dispatch
                 // site for RoutesRegisteringEvent; plugin subscribers
                 // extend the core routes registered above.
-                $this->pluginLoader->registerRoutes($r);
+                $this->pluginLoader->registerRoutes($gated);
             },
             // The router localizes the operator-facing error message; it is
             // the one place every response passes through.

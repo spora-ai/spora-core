@@ -13,7 +13,6 @@ use Spora\Http\AgentApi\AgentApiSpeechController;
 use Spora\Http\Middleware\AgentApiKeyMiddleware;
 use Spora\Http\Middleware\AuthMiddleware;
 use Spora\Http\Middleware\CsrfMiddleware;
-use Spora\OpenApi\RouteSpecCollector;
 
 /**
  * The Agent API: a per-agent HTTP surface for external tools.
@@ -74,7 +73,7 @@ use Spora\OpenApi\RouteSpecCollector;
  */
 final class AgentApiRouteDefinitions
 {
-    public static function register(MiddlewareRouteCollector | RouteSpecCollector $r, ?Config $config = null): void
+    public static function register(RouteCollectorInterface $r, ?Config $config = null): void
     {
         $admin = [AuthMiddleware::class, CsrfMiddleware::class];
 
@@ -116,9 +115,9 @@ final class AgentApiRouteDefinitions
         $r->addRoute('GET', '/api/v1/agent-api/effort', [$effort, 'show'], $bearer);
     }
 
-    private static function isEnabled(MiddlewareRouteCollector | RouteSpecCollector $r, ?Config $config): bool
+    private static function isEnabled(RouteCollectorInterface $r, ?Config $config): bool
     {
-        if ($r instanceof RouteSpecCollector) {
+        if ($r->isSpecMode()) {
             return true;
         }
 

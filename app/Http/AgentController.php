@@ -4,14 +4,12 @@ declare(strict_types=1);
 
 namespace Spora\Http;
 
-use JsonException;
+use Illuminate\Database\Capsule\Manager as Capsule;
 use Spora\Auth\AuthService;
 use Spora\Drivers\DriverFactory;
 use Spora\Http\Exceptions\AgentPatchValidationException;
 use Spora\Http\Exceptions\EffortValidationException;
 use Spora\Models\Agent;
-use Spora\Models\LLMDriverConfiguration;
-use Spora\Models\SpeechProviderConfiguration;
 use Spora\Services\AgentFavoriteServiceInterface;
 use Spora\Services\AgentPictures\AgentPictureService;
 use Spora\Services\AgentResource;
@@ -19,6 +17,7 @@ use Spora\Services\AgentResourceContext;
 use Spora\Services\AgentServiceInterface;
 use Spora\Services\AgentStepCap;
 use Spora\Services\Exceptions\AgentNotFoundException;
+use Spora\Services\Exceptions\EditPermissionLostException;
 use Spora\Services\PrincipalResolver;
 use Spora\Services\PrincipalService;
 use Spora\Services\ToolIconResolver;
@@ -37,9 +36,9 @@ use Throwable;
 final class AgentController
 {
     use JsonControllerHelpers;
+    private const MSG_EDIT_FORBIDDEN = 'Editing agents is not allowed.';
 
     private const MSG_AGENT_NOT_FOUND = 'Agent not found.';
-    private const MSG_INVALID_JSON = 'Request body must be valid JSON.';
 
     /**
      * Columns the multi-select picker (ToolSettingField) is allowed to
@@ -132,77 +131,54 @@ final class AgentController
     {
         $userId = $this->authService->currentUserId();
 
-        try {
-            $body = $this->decodeJson($request);
-        } catch (JsonException) {
-            return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
+        if ($userId === null) {
+            return $this->error('UNAUTHENTICATED', 'Authentication required.', Response::HTTP_UNAUTHORIZED);
         }
 
-        $name = trim((string) ($body['name'] ?? ''));
+        $bodyOrError = $this->safeDecodeJson($request);
+        if ($bodyOrError instanceof JsonResponse) {
+            return $bodyOrError;
+        }
+
+        return $this->createAgentFromBody((int) $userId, $bodyOrError);
+    }
+
+    /**
+     * Whether this caller may create an agent owned by the given principal.
+     *
+     * Personal agents gate on the user's CREATE_AGENT bit (or ADMIN). Group
+     * agents gate on membership: owner/admin always, ordinary members only
+     * when the group has opted in. Non-members never reach either path.
+     */
+    private function createAgentFromBody(int $userId, array $body): JsonResponse
+    {
         $principalId = $this->resolvePrincipalIdForCreate($userId, $body);
+        $name = trim((string) ($body['name'] ?? ''));
 
-        $data = [
-            'name'          => $name,
-            'description'   => trim((string) ($body['description'] ?? '')) ?: null,
-            'system_prompt' => trim((string) ($body['system_prompt'] ?? '')) ?: null,
-            // `notes` accepted on POST so an operator can seed runbook text
-            // on first-create, not just PATCH-edit. Mirrors the PATCH path.
-            'notes'         => isset($body['notes']) && is_string($body['notes']) && $body['notes'] !== ''
-                ? $body['notes']
-                : null,
-            'llm_driver_config_id' => isset($body['llm_driver_config_id']) ? (int) $body['llm_driver_config_id'] : null,
-            // The agent's own default, like the patch path. A level the
-            // configuration does not offer is refused below, so the row
-            // never carries a default the run would ignore.
-            'default_effort'   => $body['default_effort'] ?? null,
-            // Per-agent STT override (tier 1 of the cascade). FK to
-            // speech_provider_configurations.id; SET NULL on delete so
-            // a deleted config silently falls back to the cascade. The
-            // operator's intent on POST is the same as on PATCH — accept
-            // an explicit id or omit for "use cascade default".
-            'speech_driver_config_id' => isset($body['speech_driver_config_id']) ? (int) $body['speech_driver_config_id'] : null,
-            // The cap a new agent carries. It is bounded by the ceiling,
-            // so a limit the operator set below the default cannot leave
-            // an agent with a cap it may not have.
-            'max_steps'     => (int) ($body['max_steps'] ?? $this->stepCap->defaultCap()),
-            'allow_followup' => array_key_exists('allow_followup', $body) ? (bool) $body['allow_followup'] : true,
-            // Mirror the schema default when the body omits the field
-            // so a freshly-created agent exposes `voice_message_retention_count: 5`
-            // immediately rather than waiting for a PATCH.
-            'voice_message_retention_count' => (int) ($body['voice_message_retention_count'] ?? 5),
-        ];
-
-        $capRefusal = null;
-        if (array_key_exists('max_steps', $body)) {
-            try {
-                AgentPatchRequestValidator::validate(['max_steps' => $body['max_steps']], $this->stepCap);
-            } catch (AgentPatchValidationException $e) {
-                $capRefusal = $this->unprocessable($e->errorCode(), $e->getMessage());
-            }
-        }
-
-        $earlyExit = ($name === ''
-                ? $this->error('VALIDATION_ERROR', 'name is required.', Response::HTTP_UNPROCESSABLE_ENTITY)
-                : null)
-            ?? $capRefusal
-            ?? $this->validateProviderConfigReferences($principalId, $data);
+        $validator = new AgentCreationValidator($this->stepCap);
+        $data = $validator->buildData($name, $body);
+        $createPrincipal = $principalId !== null ? \Spora\Models\Principal::find($principalId) : null;
+        $mayCreate = $this->principalService !== null
+            ? $this->principalService->mayManagePrincipal($userId, $createPrincipal, 'create')
+            : (\Spora\Models\User::find($userId)?->canCreateAgent() ?? false);
+        $creationRefusal = !$mayCreate
+            ? $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN)
+            : null;
+        $earlyExit = $creationRefusal ?? $validator->validate($name, $body, $principalId, $data);
         if ($earlyExit !== null) {
             return $earlyExit;
         }
 
-        $response = null;
-
         try {
             $agent = $this->agentService->createAgent($userId, $data, $principalId);
-            $response = new JsonResponse(
+
+            return new JsonResponse(
                 ['data' => ['agent' => AgentResource::toArray($agent, $this->agentResourceContext($agent))]],
                 Response::HTTP_CREATED,
             );
         } catch (EffortValidationException $e) {
-            $response = $this->unprocessable($e->errorCode(), $e->getMessage());
+            return $this->unprocessable($e->errorCode(), $e->getMessage());
         }
-
-        return $response;
     }
 
     /**
@@ -233,6 +209,14 @@ final class AgentController
             || $this->principalService->callerControlsPrincipal($userId, $requested)) {
             return $requested;
         }
+        // An ordinary member may address the group principal when the group
+        // lets members create agents; the creation gate re-checks the same
+        // condition before anything is created.
+        $principal = \Spora\Models\Principal::find($requested);
+        if ($principal !== null && $principal->type === \Spora\Models\Principal::TYPE_GROUP
+            && $this->principalService->memberMayCreateInGroup($userId, $principal)) {
+            return $requested;
+        }
         return (int) $this->principalService->ensureUserPrincipal($userId)->id;
     }
 
@@ -261,7 +245,7 @@ final class AgentController
         $userId = $this->authService->currentUserId();
         $agentId = (int) $request->attributes->get('id', 0);
 
-        $bodyOrError = $this->decodeBodyOrError($request);
+        $bodyOrError = $this->safeDecodeJson($request);
         if ($bodyOrError instanceof JsonResponse) {
             return $bodyOrError;
         }
@@ -291,9 +275,9 @@ final class AgentController
      *
      * The `profile_picture` payload is validated *before* the agents-row
      * write so an invalid picture never partially overwrites the name /
-     * description / system_prompt. The picture update itself runs after
-     * the agents row is written, so a throw there leaves the row already
-     * updated.
+     * description / system_prompt. The picture write shares the row lock
+     * and transaction with the agents-row write, so a transfer that
+     * revokes edit rights cannot land between the two.
      */
     private function applyAgentPatch(int $agentId, int $userId, array $body): Agent|JsonResponse
     {
@@ -313,56 +297,65 @@ final class AgentController
         $visibleAgent = $this->agentService->getAgent($agentId, $userId);
         $referenceError = $visibleAgent === null
             ? null
-            : $this->validateProviderConfigReferences((int) $visibleAgent->principal_id, $data);
+            : (new AgentCreationValidator($this->stepCap))->validateProviderConfigReferences((int) $visibleAgent->principal_id, $data);
+        $editRefusal = $visibleAgent === null || $this->principalService === null
+            || $this->principalService->mayManagePrincipal($userId, $visibleAgent->principal, 'edit')
+            ? null
+            : $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
 
         $earlyExit = $validationError
             ?? ($picturePayload instanceof JsonResponse ? $picturePayload : null)
             ?? ($visibleAgent === null ? $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND) : null)
+            ?? $editRefusal
             ?? $referenceError;
         if ($earlyExit !== null) {
             return $earlyExit;
         }
 
-        $agent = $this->agentService->updateAgent($agentId, $userId, $data);
-        if ($agent === null) {
-            return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
+        $patched = $this->patchWithRecheckedEditPermission($agentId, $userId, $data, $picturePayload);
+        if ($patched === null) {
+            $patched = $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
+        }
+        if ($patched instanceof JsonResponse) {
+            return $patched;
         }
 
-        $this->applyProfilePictureUpdate($agentId, $picturePayload);
-
-        return $agent;
+        return $patched;
     }
 
     /**
-     * A provider reference is only usable when the configuration is
-     * global or owned by the agent's own principal: a private
-     * configuration belongs to the principal that pays for it, and
-     * pointing an agent at another principal's would spend their
-     * provider account.
-     *
-     * @param array<string, mixed> $data
+     * The write with a re-check of edit rights against the row's current
+     * principal, inside the same transaction that holds the row lock.
+     * A concurrent transfer that removes edit rights rolls the write
+     * back with {@see EditPermissionLostException} instead of
+     * committing an edit the caller lost the right to make. The picture
+     * write shares that transaction for the same reason.
      */
-    private function validateProviderConfigReferences(?int $principalId, array $data): ?JsonResponse
+    private function patchWithRecheckedEditPermission(int $agentId, int $userId, array $data, array $picture): Agent|JsonResponse|null
     {
-        $llmConfigId = $data['llm_driver_config_id'] ?? null;
-        $speechConfigId = $data['speech_driver_config_id'] ?? null;
+        try {
+            return Capsule::connection()->transaction(function () use ($agentId, $userId, $data, $picture) {
+                $row = Capsule::table('agents')->where('id', $agentId)->lockForUpdate()->first();
+                // No row (stubbed service in tests): the service owns the
+                // visibility answer, so there is nothing to re-check against.
+                if ($row !== null) {
+                    $principal = \Spora\Models\Principal::find((int) $row->principal_id);
+                    if ($this->principalService !== null
+                        && !$this->principalService->mayManagePrincipal($userId, $principal, 'edit')) {
+                        throw new EditPermissionLostException();
+                    }
+                }
 
-        $llmConfig = $llmConfigId === null ? null : LLMDriverConfiguration::find((int) $llmConfigId);
-        $speechConfig = $speechConfigId === null ? null : SpeechProviderConfiguration::find((int) $speechConfigId);
+                $patched = $this->agentService->updateAgent($agentId, $userId, $data);
+                if ($patched !== null) {
+                    $this->applyProfilePictureUpdate($agentId, $picture);
+                }
 
-        $llmIneligible = $principalId !== null && $llmConfigId !== null
-            && ($llmConfig === null || (!$llmConfig->is_global && (int) $llmConfig->principal_id !== $principalId));
-        $speechIneligible = $principalId !== null && $speechConfigId !== null
-            && ($speechConfig === null || (!$speechConfig->is_global && (int) $speechConfig->principal_id !== $principalId));
-
-        if (!$llmIneligible && !$speechIneligible) {
-            return null;
+                return $patched;
+            });
+        } catch (EditPermissionLostException) {
+            return $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
         }
-
-        return $this->unprocessable(
-            'VALIDATION_ERROR',
-            'Configuration not found or does not belong to the requested principal.',
-        );
     }
 
     /**
@@ -456,22 +449,6 @@ final class AgentController
     }
 
     /**
-     * Decode the JSON body, returning a 400 JsonResponse on parse failure.
-     * Extracted from `update()` so the controller stays under the 3-return
-     * ceiling (S1142).
-     *
-     * @return array<string, mixed>|JsonResponse
-     */
-    private function decodeBodyOrError(Request $request): array|JsonResponse
-    {
-        try {
-            return $this->decodeJson($request);
-        } catch (JsonException) {
-            return $this->error('INVALID_JSON', self::MSG_INVALID_JSON, Response::HTTP_BAD_REQUEST);
-        }
-    }
-
-    /**
      * DELETE /api/v1/agents/{id}
      */
     public function destroy(Request $request): JsonResponse
@@ -479,13 +456,29 @@ final class AgentController
         $userId = $this->authService->currentUserId();
         $agentId = (int) $request->attributes->get('id', 0);
 
-        $deleted = $this->agentService->deleteAgent($agentId, $userId);
+        return $this->deleteOrResponse((int) $userId, $agentId);
+    }
 
-        if (!$deleted) {
-            return $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND);
-        }
+    private function deleteOrResponse(int $userId, int $agentId): JsonResponse
+    {
+        $agent = $this->agentService->getAgent($agentId, $userId);
+        $forbidden = $agent !== null && $this->principalService !== null
+            && !$this->principalService->mayManagePrincipal($userId, $agent->principal, 'delete')
+            ? $this->error('FORBIDDEN', 'Deleting agents is not allowed.', Response::HTTP_FORBIDDEN)
+            : null;
+        // deleteAgent returns false both when another request deleted
+        // the agent first (the desired end state still holds) and when
+        // a concurrent transfer made it invisible without deleting it
+        // (the agent survives). Re-check raw existence so the second
+        // case reports 404 instead of a false success.
+        $deleted = $agent === null || $forbidden !== null ? false : $this->agentService->deleteAgent($agentId, $userId);
+        $survived = $agent !== null && $forbidden === null && !$deleted
+            && Capsule::table('agents')->where('id', $agentId)->exists();
+        $error = ($agent === null ? $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND) : null)
+            ?? $forbidden
+            ?? ($survived ? $this->notFound("AGENT_NOT_FOUND", self::MSG_AGENT_NOT_FOUND) : null);
 
-        return new JsonResponse(['data' => ['deleted' => true]]);
+        return $error ?? new JsonResponse(['data' => ['deleted' => true]]);
     }
 
     /**
@@ -530,19 +523,6 @@ final class AgentController
         return new JsonResponse(['data' => ['is_favorite' => false]]);
     }
 
-    private function resolveSupportsImageInput(Agent $agent): bool
-    {
-        if ($this->driverFactory === null) {
-            return false;
-        }
-        try {
-            $driver = $this->driverFactory->makeFromAgent($agent);
-        } catch (Throwable) {
-            return false;
-        }
-        return $driver->supportsImageInput();
-    }
-
     private function agentResourceContext(Agent $agent): AgentResourceContext
     {
         // Pre-load the caller's favourited set so the per-viewer
@@ -554,8 +534,17 @@ final class AgentController
             (int) $this->authService->currentUserId(),
             [(int) $agent->id],
         );
+        $supportsImageInput = false;
+        if ($this->driverFactory !== null) {
+            try {
+                $supportsImageInput = $this->driverFactory->makeFromAgent($agent)->supportsImageInput();
+            } catch (Throwable) {
+                $supportsImageInput = false;
+            }
+        }
+
         return new AgentResourceContext(
-            supportsImageInput: $this->resolveSupportsImageInput($agent),
+            supportsImageInput: $supportsImageInput,
             iconResolver: $this->toolIconResolver,
             pictureService: $this->pictureService,
             favoritedAgentIds: $favoritedIds,

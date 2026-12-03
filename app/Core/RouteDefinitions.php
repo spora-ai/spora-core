@@ -61,7 +61,6 @@ use Spora\Http\UserPictureController;
 use Spora\Http\UserPreferenceController;
 use Spora\Http\UserProfileController;
 use Spora\Http\WorkerController;
-use Spora\OpenApi\RouteSpecCollector;
 
 final class RouteDefinitions
 {
@@ -101,13 +100,13 @@ final class RouteDefinitions
 
     public const ROUTE_NOTIFICATIONS_SUBSCRIPTIONS = '/api/v1/notifications/subscriptions';
 
-    public static function register(MiddlewareRouteCollector | RouteSpecCollector $r, ?Config $config = null): void
+    public static function register(RouteCollectorInterface $r, ?Config $config = null): void
     {
         self::registerCoreRoutes($r);
         self::registerAssetRoutes($r);
         self::registerPluginRoutes($r);
         self::registerAuthRoutes($r);
-        self::registerAgentRoutes($r);
+        self::registerAgentRoutes($r, $config);
         self::registerGroupRoutes($r, $config);
         self::registerAgentPictureRoutes($r);
         self::registerToolRoutes($r);
@@ -116,7 +115,7 @@ final class RouteDefinitions
         SpeechRouteDefinitions::register($r);
         AgentApiRouteDefinitions::register($r, $config);
         ScopedApiRouteDefinitions::register($r, $config);
-        self::registerTemplateRoutes($r);
+        self::registerTemplateRoutes($r, $config);
         self::registerSkillRoutes($r);
         SearchRouteDefinitions::register($r);
         self::registerLlmConfigRoutes($r);
@@ -128,14 +127,14 @@ final class RouteDefinitions
         self::registerScheduledRunRoutes($r);
     }
 
-    private static function registerCoreRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerCoreRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('GET', '/api/health', [HealthController::class, 'check'], []);
         $r->addRoute('GET', '/api/v1/config', [ConfigController::class, 'index'], []);
         $r->addRoute('GET', '/api/v1/apps', [AppsController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class]);
     }
 
-    private static function registerAssetRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerAssetRoutes(RouteCollectorInterface $r): void
     {
         // Asset serving — authenticated; the controller enforces ownership
         // (asset.task.user_id == currentUserId, with admin bypass). The
@@ -146,7 +145,7 @@ final class RouteDefinitions
         $r->addRoute('GET', '/api/v1/assets/{filename}', [AssetController::class, 'show'], [AuthMiddleware::class]);
     }
 
-    private static function registerPluginRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerPluginRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('GET', '/api/v1/plugins', [PluginsController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class]);
         // Plugin catalog (Packagist browse) — Auth only. Read-only, so no Csrf.
@@ -159,7 +158,7 @@ final class RouteDefinitions
         $r->addRoute('PATCH', '/api/v1/plugins/{package}', [PluginsController::class, 'update'], [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class]);
     }
 
-    private static function registerAuthRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerAuthRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('POST', '/api/v1/auth/login', [AuthController::class, 'login'], []);
         $r->addRoute('POST', '/api/v1/auth/register', [AuthController::class, 'register'], []);
@@ -178,32 +177,50 @@ final class RouteDefinitions
         $r->addRoute('POST', '/api/v1/auth/email/confirm', [AuthController::class, 'confirmEmailChange'], []);
     }
 
-    private static function registerAgentRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerAgentRoutes(RouteCollectorInterface $r, ?Config $config = null): void
     {
+        // POST opens up to every authenticated caller when
+        // `SPORA_ALLOW_AGENT_CREATION` is true (the registry default),
+        // mirroring the group switch. With it off the route requires
+        // AdminMiddleware and the per-user CREATE_AGENT bit alone never
+        // opens it.
+        $agentCreationOpen = $config === null || $config->getBool('SPORA_ALLOW_AGENT_CREATION', true);
+        $createMiddleware = $agentCreationOpen
+            ? [AuthMiddleware::class, CsrfMiddleware::class]
+            : [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class];
+        $agentEditOpen = $config === null || $config->getBool('SPORA_ALLOW_AGENT_EDIT', true);
+        $editMiddleware = $agentEditOpen
+            ? [AuthMiddleware::class, CsrfMiddleware::class]
+            : [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class];
+        $agentDeletionOpen = $config === null || $config->getBool('SPORA_ALLOW_AGENT_DELETION', true);
+        $deletionMiddleware = $agentDeletionOpen
+            ? [AuthMiddleware::class, CsrfMiddleware::class]
+            : [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class];
+
         $r->addRoute('GET', '/api/v1/agents', [AgentController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('POST', '/api/v1/agents', [AgentController::class, 'store'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('POST', '/api/v1/agents', [AgentController::class, 'store'], $createMiddleware);
         $r->addRoute('GET', self::ROUTE_AGENTS_ID, [AgentController::class, 'show'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('GET', self::ROUTE_AGENTS_EFFORT, [AgentEffortController::class, 'show'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('PATCH', self::ROUTE_AGENTS_ID, [AgentController::class, 'update'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('DELETE', self::ROUTE_AGENTS_ID, [AgentController::class, 'destroy'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('PATCH', self::ROUTE_AGENTS_ID, [AgentController::class, 'update'], $editMiddleware);
+        $r->addRoute('DELETE', self::ROUTE_AGENTS_ID, [AgentController::class, 'destroy'], $deletionMiddleware);
         $r->addRoute('POST', '/api/v1/agents/{id}/favorite', [AgentController::class, 'favorite'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('DELETE', '/api/v1/agents/{id}/favorite', [AgentController::class, 'unfavorite'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('POST', self::ROUTE_AGENTS_TRANSFER, [AgentTransferController::class, 'transferPrincipal'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('POST', self::ROUTE_AGENTS_TRANSFER, [AgentTransferController::class, 'transferPrincipal'], $editMiddleware);
 
-        $r->addRoute('POST', '/api/v1/agents/{id}/tools/{toolId}/enable', [AgentToolController::class, 'enableTool'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('DELETE', '/api/v1/agents/{id}/tools/{toolId}/enable', [AgentToolController::class, 'disableTool'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('POST', '/api/v1/agents/{id}/tools/{toolId}/enable', [AgentToolController::class, 'enableTool'], $editMiddleware);
+        $r->addRoute('DELETE', '/api/v1/agents/{id}/tools/{toolId}/enable', [AgentToolController::class, 'disableTool'], $editMiddleware);
         $r->addRoute('GET', '/api/v1/agents/{id}/tools/status', [AgentToolController::class, 'getToolsStatus'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('GET', '/api/v1/agents/{id}/tools/{toolId}/status', [AgentToolController::class, 'getToolStatus'], [AuthMiddleware::class, CsrfMiddleware::class]);
 
         $r->addRoute('GET', self::ROUTE_AGENTS_TOOL_OVERRIDE, [AgentOverrideController::class, 'getOverride'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('PUT', self::ROUTE_AGENTS_TOOL_OVERRIDE, [AgentOverrideController::class, 'putOverride'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('DELETE', self::ROUTE_AGENTS_TOOL_OVERRIDE, [AgentOverrideController::class, 'deleteOverride'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('PUT', self::ROUTE_AGENTS_TOOL_OVERRIDE, [AgentOverrideController::class, 'putOverride'], $editMiddleware);
+        $r->addRoute('DELETE', self::ROUTE_AGENTS_TOOL_OVERRIDE, [AgentOverrideController::class, 'deleteOverride'], $editMiddleware);
         $r->addRoute('GET', '/api/v1/agents/{id}/tools/operations', [AgentToolController::class, 'getToolsOperations'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('GET', '/api/v1/agents/{id}/tools/{toolId}/operations/{operation}', [AgentOverrideController::class, 'getOperationOverride'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('PATCH', '/api/v1/agents/{id}/tools/{toolId}/operations/{operation}', [AgentOverrideController::class, 'patchOperationOverride'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('PATCH', '/api/v1/agents/{id}/tools/{toolId}/operations/{operation}', [AgentOverrideController::class, 'patchOperationOverride'], $editMiddleware);
     }
 
-    private static function registerGroupRoutes(MiddlewareRouteCollector | RouteSpecCollector $r, ?Config $config = null): void
+    private static function registerGroupRoutes(RouteCollectorInterface $r, ?Config $config = null): void
     {
         // Groups + members + principal-discovery. Group writes are admin-only;
         // member writes accept admin OR group-owner (the controller enforces
@@ -279,7 +296,7 @@ final class RouteDefinitions
         $r->addRoute('GET', '/api/v1/principals/me', [PrincipalController::class, 'currentForUser'], [AuthMiddleware::class]);
     }
 
-    private static function registerAgentPictureRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerAgentPictureRoutes(RouteCollectorInterface $r): void
     {
         // Agent picture — image upload + delete. Avatar-only fields
         // (archetype/variant_key/palette_key) ride on PATCH /api/v1/agents/{id}
@@ -289,7 +306,7 @@ final class RouteDefinitions
         $r->addRoute('DELETE', '/api/v1/agents/{id}/picture/image', [AgentPictureController::class, 'deleteImage'], [AuthMiddleware::class, CsrfMiddleware::class]);
     }
 
-    private static function registerToolRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerToolRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('GET', '/api/v1/tools', [ToolController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class]);
         // Tool settings carry credentials. They were readable and writable by
@@ -306,7 +323,7 @@ final class RouteDefinitions
         $r->addRoute('DELETE', self::ROUTE_TOOLS_USER_SETTINGS, [ToolController::class, 'deleteUserSettings'], [AuthMiddleware::class, CsrfMiddleware::class]);
     }
 
-    private static function registerTaskRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerTaskRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('GET', '/api/v1/tasks', [TaskController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('POST', '/api/v1/tasks', [TaskController::class, 'store'], [AuthMiddleware::class, CsrfMiddleware::class]);
@@ -330,7 +347,7 @@ final class RouteDefinitions
         $r->addRoute('POST', '/api/v1/worker/housekeeping', [WorkerController::class, 'housekeeping'], [AuthMiddleware::class, CsrfMiddleware::class]);
     }
 
-    private static function registerMediaRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerMediaRoutes(RouteCollectorInterface $r): void
     {
         // Media Archive — read surface for the composer picker and the
         // operator dashboard. Plugin tools write rows via
@@ -384,20 +401,26 @@ final class RouteDefinitions
         $r->addRoute('GET', '/api/v1/public/media/{id}', [PublicMediaController::class, 'show'], []);
     }
 
-    private static function registerTemplateRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerTemplateRoutes(RouteCollectorInterface $r, ?Config $config = null): void
     {
         // Agent Templates — list/show/validate/import + per-agent export.
         // The {id:.+} regex lets the captured id contain slashes (the
         // namespaced form `<source>/<slug>`), so the API can be called
         // with the slash percent-encoded (e.g. core%2Fcore-assistant).
+        // Import honours the same agent-creation switch as POST /agents.
+        $agentCreationOpen = $config === null || $config->getBool('SPORA_ALLOW_AGENT_CREATION', true);
+        $importMiddleware = $agentCreationOpen
+            ? [AuthMiddleware::class, CsrfMiddleware::class]
+            : [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class];
+
         $r->addRoute('GET', '/api/v1/agent-templates', [AgentTemplateController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('GET', '/api/v1/agent-templates/{id:.+}', [AgentTemplateController::class, 'show'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('POST', '/api/v1/agent-templates/validate', [AgentTemplateController::class, 'validatePayload'], [AuthMiddleware::class, CsrfMiddleware::class]);
-        $r->addRoute('POST', '/api/v1/agent-templates/import', [AgentTemplateController::class, 'import'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('POST', '/api/v1/agent-templates/import', [AgentTemplateController::class, 'import'], $importMiddleware);
         $r->addRoute('GET', '/api/v1/agents/{id}/export', [AgentTemplateController::class, 'exportAgent'], [AuthMiddleware::class, CsrfMiddleware::class]);
     }
 
-    private static function registerSkillRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerSkillRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('GET', '/api/v1/skills', [SkillController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('GET', self::ROUTE_SKILLS_SLUG, [SkillController::class, 'show'], [AuthMiddleware::class, CsrfMiddleware::class]);
@@ -406,7 +429,7 @@ final class RouteDefinitions
         $r->addRoute('GET', self::ROUTE_SKILLS_SLUG . '/files/{path:.+}', [SkillController::class, 'file'], [AuthMiddleware::class, CsrfMiddleware::class]);
     }
 
-    private static function registerLlmConfigRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerLlmConfigRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('GET', '/api/v1/llm-drivers', [LLMConfigController::class, 'drivers'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('GET', '/api/v1/llm-configs', [LLMConfigController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class]);
@@ -427,7 +450,7 @@ final class RouteDefinitions
         $r->addRoute('POST', '/api/v1/llm-configs/{id}/set-default', [LLMConfigController::class, 'setDefault'], [AuthMiddleware::class, CsrfMiddleware::class]);
     }
 
-    private static function registerPreferenceRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerPreferenceRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('GET', '/api/v1/user-preferences/llm', [UserPreferenceController::class, 'show'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('PUT', '/api/v1/user-preferences/llm', [UserPreferenceController::class, 'update'], [AuthMiddleware::class, CsrfMiddleware::class]);
@@ -453,7 +476,7 @@ final class RouteDefinitions
         $r->addRoute('DELETE', '/api/v1/notifications/{id}', [NotificationController::class, 'destroy'], [AuthMiddleware::class, CsrfMiddleware::class]);
     }
 
-    private static function registerUserProfileRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerUserProfileRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('GET', '/api/v1/me/profile', [UserProfileController::class, 'getProfile'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('PUT', '/api/v1/me/profile', [UserProfileController::class, 'putProfile'], [AuthMiddleware::class, CsrfMiddleware::class]);
@@ -477,7 +500,7 @@ final class RouteDefinitions
         $r->addRoute('GET', '/api/v1/sse/authorize', [SseController::class, 'authorize'], [AuthMiddleware::class, CsrfMiddleware::class]);
     }
 
-    private static function registerUserRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerUserRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('GET', '/api/v1/users', [UserController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class]);
         $r->addRoute('POST', '/api/v1/users', [UserController::class, 'store'], [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class]);
@@ -490,7 +513,7 @@ final class RouteDefinitions
         $r->addRoute('DELETE', '/api/v1/users/{id}/roles/{role}', [UserController::class, 'revokeRole'], [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class]);
     }
 
-    private static function registerMailRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerMailRoutes(RouteCollectorInterface $r): void
     {
         $adminOnly = [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class];
 
@@ -513,7 +536,7 @@ final class RouteDefinitions
         $r->addRoute('DELETE', self::ROUTE_MAIL_TEMPLATES_ID, [MailTemplateController::class, 'destroy'], [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class]);
     }
 
-    private static function registerPromptTemplateRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerPromptTemplateRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('GET', '/api/v1/agents/{id}/templates', [PromptTemplateController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('POST', '/api/v1/agents/{id}/templates', [PromptTemplateController::class, 'store'], [AuthMiddleware::class, CsrfMiddleware::class]);
@@ -522,7 +545,7 @@ final class RouteDefinitions
         $r->addRoute('DELETE', self::ROUTE_AGENTS_TEMPLATES_TEMPLATE_ID, [PromptTemplateController::class, 'destroy'], [AuthMiddleware::class, CsrfMiddleware::class]);
     }
 
-    private static function registerScheduledRunRoutes(MiddlewareRouteCollector | RouteSpecCollector $r): void
+    private static function registerScheduledRunRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('GET', '/api/v1/agents/{id}/scheduled-runs', [ScheduledRunController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('POST', '/api/v1/agents/{id}/scheduled-runs', [ScheduledRunController::class, 'store'], [AuthMiddleware::class, CsrfMiddleware::class]);

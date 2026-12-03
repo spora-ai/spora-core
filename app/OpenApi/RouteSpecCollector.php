@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Spora\OpenApi;
 
+use Spora\Core\AbstractPrefixRouteCollector;
+
 /**
  * Records every `addRoute(...)` call from `RouteDefinitions::register()` instead of building a
  * FastRoute dispatcher.
@@ -13,7 +15,7 @@ namespace Spora\OpenApi;
  * middleware originate here; they never drift from `RouteDefinitions` because we read
  * directly from the same source.
  */
-final class RouteSpecCollector
+final class RouteSpecCollector extends AbstractPrefixRouteCollector
 {
     /** @var list<array{method:string, route:string, handler:array{0:string,1:string}, middleware:list<string>}> */
     private array $routes = [];
@@ -34,16 +36,24 @@ final class RouteSpecCollector
      * (that class is `final`), so a build-time invocation of `RouteDefinitions::register()`
      * never touches FastRoute.
      *
-     * @param array{0: string, 1: string} $handler
-     * @param list<string>                 $middleware
+     * @param string|list<string>             $httpMethod one method or several (one entry each)
+     * @param array{0: string, 1: string}     $handler
+     * @param list<string>                    $middleware
      */
-    public function addRoute(string $httpMethod, string $route, array $handler, array $middleware = []): void
+    public function addRoute(string|array $httpMethod, string $route, array $handler, array $middleware = []): void
     {
-        $this->routes[] = [
-            'method' => strtoupper($httpMethod),
-            'route' => $route,
-            'handler' => [$handler[0], $handler[1]],
-            'middleware' => $middleware,
-        ];
+        foreach ((array) $httpMethod as $method) {
+            $this->routes[] = [
+                'method' => strtoupper((string) $method),
+                'route' => $this->prefix() . $route,
+                'handler' => [$handler[0], $handler[1]],
+                'middleware' => $middleware,
+            ];
+        }
+    }
+
+    public function isSpecMode(): bool
+    {
+        return true;
     }
 }

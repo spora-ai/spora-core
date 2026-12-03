@@ -123,31 +123,50 @@ final class AgentTemplateController
         $response = null;
 
         $userId = $this->auth->currentUserId();
+        $body = $userId !== null ? $this->decodeJsonOrNull($request) : null;
+        // Resolve the principal once: the permission check and the write
+        // must see the same target, or a concurrent membership change
+        // could let the check pass for a group while the write lands on
+        // the caller's personal principal.
+        $resolvedPrincipalId = $userId !== null && $body !== null
+            ? $this->resolvePrincipalIdForImport($userId, $body)
+            : null;
         if ($userId === null) {
             $response = $this->unauthenticated();
+        } elseif ($body === null) {
+            $response = $this->invalidJson();
+        } elseif ($this->cannotCreateAgent($userId, $resolvedPrincipalId)) {
+            $response = $this->error('FORBIDDEN', 'Creating agents is not allowed.', Response::HTTP_FORBIDDEN);
         } else {
-            $body = $this->decodeJsonOrNull($request);
-            if ($body === null) {
-                $response = $this->invalidJson();
-            } else {
-                // `principal_id` is API-level metadata used to attribute
-                // the imported agent to a group. It is not part of the
-                // template schema, so the validator would (correctly)
-                // reject it under UNKNOWN_TOP_LEVEL_KEY. Pull it off
-                // before validation so the template body arrives at
-                // validator + importer as a clean template payload.
-                $resolvedPrincipalId = $this->resolvePrincipalIdForImport($userId, $body);
-                $templateBody = $body;
-                unset($templateBody['principal_id']);
+            // `principal_id` is API-level metadata used to attribute
+            // the imported agent to a group. It is not part of the
+            // template schema, so the validator would (correctly)
+            // reject it under UNKNOWN_TOP_LEVEL_KEY. Pull it off
+            // before validation so the template body arrives at
+            // validator + importer as a clean template payload.
+            $templateBody = $body;
+            unset($templateBody['principal_id']);
 
-                $validation = $this->validator->validate($templateBody);
-                $response = $validation->isValid()
-                    ? $this->buildImportSuccess($userId, $templateBody, $resolvedPrincipalId)
-                    : $this->buildImportValidationError($validation);
-            }
+            $validation = $this->validator->validate($templateBody);
+            $response = $validation->isValid()
+                ? $this->buildImportSuccess($userId, $templateBody, $resolvedPrincipalId)
+                : $this->buildImportValidationError($validation);
         }
 
         return $response;
+    }
+
+    private function cannotCreateAgent(int $userId, ?int $resolvedPrincipalId): bool
+    {
+        $user = \Spora\Models\User::find($userId);
+        $principal = $resolvedPrincipalId !== null ? \Spora\Models\Principal::find($resolvedPrincipalId) : null;
+
+        return !($user !== null && ($user->isAdmin()
+            || ($principal === null || $principal->type === \Spora\Models\Principal::TYPE_USER
+                ? $user->canCreateAgent()
+                : $this->principalService !== null
+                    && ($this->principalService->callerControlsPrincipal($userId, (int) $principal->id)
+                        || $this->principalService->memberMayCreateInGroup($userId, $principal)))));
     }
 
     /**

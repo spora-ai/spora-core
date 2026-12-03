@@ -564,7 +564,7 @@ describe('AuthController::me', function (): void {
         expect($body['data']['user']['email'])->toBe('me@example.com');
         expect($body['data']['user']['name'])->toBe('Me User');
         expect($body['data']['user']['is_admin'])->toBeFalse();
-        expect($body['data']['user']['roles'])->toBe([]);
+        expect($body['data']['user']['roles'])->toBe(['CONSOLE', 'CREATE_GROUP', 'CREATE_AGENT']);
         expect($body['data']['user']['registered'])->toBeString();
         expect($body['data'])->toHaveKey('csrf_token');
     });

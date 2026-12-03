@@ -111,6 +111,22 @@ describe('UserService::updateUser / deleteUser', function (): void {
             ->and((int) $user->force_logout)->toBe(1);
     });
 
+    it('updates the email and returns the user', function (): void {
+        [$service, $userId] = makeUserServiceWithUser();
+
+        $result = $service->updateUser($userId, ['email' => '  new@example.com  ']);
+        expect($result['user']['email'])->toBe('new@example.com');
+        expect(User::find($userId)->email)->toBe('new@example.com');
+    });
+
+    it('refuses a duplicate email', function (): void {
+        [$service, $userId] = makeUserServiceWithUser();
+        [, $otherId] = makeUserServiceWithUser();
+
+        expect(fn() => $service->updateUser($userId, ['email' => User::find($otherId)->email]))
+            ->toThrow(Spora\Auth\Exceptions\EmailTakenException::class);
+    });
+
     it('returns null when updating a non-existent user', function (): void {
         $service = makeUserService();
         expect($service->updateUser(999999, ['username' => 'x']))->toBeNull();

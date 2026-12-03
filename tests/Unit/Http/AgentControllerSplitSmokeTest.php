@@ -124,8 +124,8 @@ test('All split controllers share a consistent constructor surface', function ()
     // The CRUD controller takes the step cap as well, so the range it
     // enforces follows the instance's ceiling.
     expect($crud->getNumberOfParameters())->toBe(9);
-    expect($tool->getNumberOfParameters())->toBe(3);
-    expect($override->getNumberOfParameters())->toBe(3);
+    expect($tool->getNumberOfParameters())->toBe(5);
+    expect($override->getNumberOfParameters())->toBe(5);
     expect($transfer->getNumberOfParameters())->toBe(6);
 });
 

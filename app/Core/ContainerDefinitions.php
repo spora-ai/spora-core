@@ -90,6 +90,7 @@ use Spora\Http\Middleware\AdminMiddleware;
 use Spora\Http\Middleware\AgentApiKeyMiddleware;
 use Spora\Http\Middleware\ApiKeyAuthenticator;
 use Spora\Http\Middleware\AuthMiddleware;
+use Spora\Http\Middleware\ConsoleAccessMiddleware;
 use Spora\Http\Middleware\CsrfMiddleware;
 use Spora\Http\Middleware\GlobalApiKeyMiddleware;
 use Spora\Http\Middleware\GroupApiKeyMiddleware;
@@ -434,6 +435,7 @@ final class ContainerDefinitions
                     $config->getString('SPORA_APP_URL') ?? '',
                     $config->getString('SPORA_APP_PREFIX') ?? '/spora',
                     $c->get(LoggerInterface::class),
+                    $config->getString('SPORA_DEFAULT_ROLE') ?? 'console',
                 );
                 $authService->setSystemMailer($c->get(SystemMailer::class));
                 return $authService;
@@ -454,6 +456,14 @@ final class ContainerDefinitions
             CsrfMiddleware::class => static function (ContainerInterface $c): CsrfMiddleware {
                 return new CsrfMiddleware(
                     $c->get(CsrfTokenService::class),
+                    $c->get(LoggerInterface::class),
+                );
+            },
+
+            ConsoleAccessMiddleware::class => static function (ContainerInterface $c): ConsoleAccessMiddleware {
+                return new ConsoleAccessMiddleware(
+                    $c->get(AuthService::class),
+                    $c->get(Config::class),
                     $c->get(LoggerInterface::class),
                 );
             },
@@ -1205,6 +1215,8 @@ final class ContainerDefinitions
                     $c->get(AuthService::class),
                     $c->get(AgentToolSettingsServiceInterface::class),
                     $c->get(ToolConfigService::class),
+                    $c->get(PrincipalService::class),
+                    $c->get(PrincipalResolver::class),
                 );
             },
 
@@ -1213,6 +1225,8 @@ final class ContainerDefinitions
                     $c->get(AuthService::class),
                     $c->get(AgentToolSettingsServiceInterface::class),
                     $c->get(ToolConfigService::class),
+                    $c->get(PrincipalService::class),
+                    $c->get(PrincipalResolver::class),
                 );
             },
 

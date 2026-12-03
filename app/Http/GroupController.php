@@ -95,7 +95,8 @@ final class GroupController
     /**
      * POST /api/v1/groups
      *
-     * Admin-only via middleware. The service inserts the creator as
+     * Create holds the CREATE_GROUP bit (or ADMIN); the global kill-switch
+     * can make the route admin-only. The service inserts the creator as
      * `role: owner` and materialises the group-principal in the same
      * transaction.
      */
@@ -106,16 +107,26 @@ final class GroupController
             return $userId;
         }
 
+        $user = \Spora\Models\User::find((int) $userId);
+        if ($user === null || !$user->canCreateGroup()) {
+            return $this->error('FORBIDDEN', 'Creating groups is not allowed.', Response::HTTP_FORBIDDEN);
+        }
+
+        return $this->createGroupOrResponse((int) $userId, $request);
+    }
+
+    private function createGroupOrResponse(int $userId, Request $request): JsonResponse
+    {
         $created = $this->createGroupFromRequest($request);
         if ($created instanceof JsonResponse) {
             return $created;
         }
         [$name, $description] = $created;
 
-        $group = $this->groupService->createGroup((int) $userId, $name, $description);
+        $group = $this->groupService->createGroup($userId, $name, $description);
 
         return new JsonResponse(
-            ['data' => ['group' => GroupDetailResource::toArray($group, (int) $userId, $this->principalService, $this->pictureService)]],
+            ['data' => ['group' => GroupDetailResource::toArray($group, $userId, $this->principalService, $this->pictureService)]],
             Response::HTTP_CREATED,
         );
     }
@@ -425,6 +436,24 @@ final class GroupController
             }
             $information = $body['information'] === null ? null : trim($body['information']);
             $update['information'] = ($information === '') ? null : $information;
+        }
+        if (array_key_exists('allow_member_agent_creation', $body)) {
+            if (!is_bool($body['allow_member_agent_creation'])) {
+                return $this->unprocessable('VALIDATION_ERROR', 'allow_member_agent_creation must be a boolean.');
+            }
+            $update['allow_member_agent_creation'] = $body['allow_member_agent_creation'] ? 1 : 0;
+        }
+        if (array_key_exists('allow_member_agent_deletion', $body)) {
+            if (!is_bool($body['allow_member_agent_deletion'])) {
+                return $this->unprocessable('VALIDATION_ERROR', 'allow_member_agent_deletion must be a boolean.');
+            }
+            $update['allow_member_agent_deletion'] = $body['allow_member_agent_deletion'] ? 1 : 0;
+        }
+        if (array_key_exists('allow_member_agent_edit', $body)) {
+            if (!is_bool($body['allow_member_agent_edit'])) {
+                return $this->unprocessable('VALIDATION_ERROR', 'allow_member_agent_edit must be a boolean.');
+            }
+            $update['allow_member_agent_edit'] = $body['allow_member_agent_edit'] ? 1 : 0;
         }
 
         $picturePayload = $this->validateProfilePicturePayload($body);

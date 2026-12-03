@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Spora\Events;
 
-use Spora\Core\MiddlewareRouteCollector;
+use Spora\Core\RouteCollectorInterface;
 
 /**
  * Dispatched per request, after core and App routes are registered,
@@ -20,9 +20,9 @@ use Spora\Core\MiddlewareRouteCollector;
  */
 final class RoutesRegisteringEvent
 {
-    public function __construct(private readonly MiddlewareRouteCollector $routes) {}
+    public function __construct(private readonly RouteCollectorInterface $routes) {}
 
-    public function routes(): MiddlewareRouteCollector
+    public function routes(): RouteCollectorInterface
     {
         return $this->routes;
     }

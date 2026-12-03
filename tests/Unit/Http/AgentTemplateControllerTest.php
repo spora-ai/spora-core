@@ -136,6 +136,19 @@ test('import returns 201 with an Agent payload + warnings on success', function 
     expect(count($data['tools_enabled']))->toBe(1);
 });
 
+test('import answers 403 for a user without CREATE_AGENT', function (): void {
+    Spora\Models\User::where('id', $this->userId)->update(['roles_mask' => Spora\Auth\UserRole::CONSOLE]);
+    $request = jsonRequest('POST', '/api/v1/agent-templates/import', [
+        'id' => 'simple', 'name' => 'Simple', 'version' => '1.0.0',
+        'agent' => ['max_steps' => 5, 'system_prompt' => 'x'],
+        'tools' => [],
+        'required_plugins' => [],
+    ]);
+    $response = $this->controller->import($request);
+    expect($response->getStatusCode())->toBe(403);
+    expect(json_decode($response->getContent(), true)['error']['code'])->toBe('FORBIDDEN');
+});
+
 test('import returns 422 VALIDATION_ERROR when validator reports errors', function (): void {
     $request = jsonRequest('POST', '/api/v1/agent-templates/import', [
         'name' => 'no id',

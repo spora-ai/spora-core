@@ -7,7 +7,7 @@ namespace Spora\Plugins;
 use DI\ContainerBuilder;
 use Psr\Container\ContainerInterface;
 use Spora\Apps\AppInterface;
-use Spora\Core\MiddlewareRouteCollector;
+use Spora\Core\RouteCollectorInterface;
 use Spora\Events\BootingEvent;
 use Spora\Events\ContainerBuildingEvent;
 use Spora\Events\RoutesRegisteringEvent;
@@ -350,7 +350,7 @@ final class PluginLoader
      *
      * Same opt-in shape as {@see registerPlugins()}: subscribers only.
      */
-    public function registerRoutes(MiddlewareRouteCollector $routes): void
+    public function registerRoutes(RouteCollectorInterface $routes): void
     {
         $this->dispatchWithTolerance(new RoutesRegisteringEvent($routes));
     }

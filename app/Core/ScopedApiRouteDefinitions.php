@@ -15,7 +15,6 @@ use Spora\Http\ScopedApi\ScopedApiEffortController;
 use Spora\Http\ScopedApi\ScopedApiGroupController;
 use Spora\Http\ScopedApi\ScopedApiKeyController;
 use Spora\Http\ScopedApi\ScopedApiMediaController;
-use Spora\OpenApi\RouteSpecCollector;
 
 /**
  * The group-scoped and global-scoped API surfaces.
@@ -103,7 +102,7 @@ final class ScopedApiRouteDefinitions
     /** The group path, relative to the global surface's prefix. */
     private const GROUP_PATH = '/groups/{groupId}';
 
-    public static function register(MiddlewareRouteCollector | RouteSpecCollector $r, ?Config $config = null): void
+    public static function register(RouteCollectorInterface $r, ?Config $config = null): void
     {
         $admin = [AuthMiddleware::class, CsrfMiddleware::class];
         $keys = ScopedApiKeyController::class;
@@ -138,11 +137,11 @@ final class ScopedApiRouteDefinitions
     /**
      * The routes both scoped surfaces share, under one prefix.
      *
-     * @param MiddlewareRouteCollector|RouteSpecCollector $r
+     * @param RouteCollectorInterface $r
      * @param class-string $middleware the bearer middleware that pins the scope
      */
     private static function registerScopedSurface(
-        MiddlewareRouteCollector | RouteSpecCollector $r,
+        RouteCollectorInterface $r,
         string $prefix,
         string $middleware,
     ): void {
@@ -176,11 +175,11 @@ final class ScopedApiRouteDefinitions
     }
 
     private static function enabled(
-        MiddlewareRouteCollector | RouteSpecCollector $r,
+        RouteCollectorInterface $r,
         ?Config $config,
         string $setting,
     ): bool {
-        if ($r instanceof RouteSpecCollector) {
+        if ($r->isSpecMode()) {
             return true;
         }
 
