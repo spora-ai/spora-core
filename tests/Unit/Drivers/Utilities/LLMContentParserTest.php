@@ -262,6 +262,21 @@ test('TextBlockParser strips embedded thinking tags from its text payload', func
         ->and($parsed->contentBlock->text)->toBe('visible answer');
 });
 
+test('TextBlockParser passes already-split text through without a second extraction', function (): void {
+    $parser = new TextBlockParser();
+
+    $parsed = $parser->parse([
+        'type'         => 'text',
+        'text'         => 'visible</mm:think>tail',
+        'alreadySplit' => true,
+    ]);
+
+    expect($parsed->textContent)->toBe('visible</mm:think>tail')
+        ->and($parsed->contentBlock)->not->toBeNull()
+        ->and($parsed->contentBlock->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($parsed->contentBlock->text)->toBe('visible</mm:think>tail');
+});
+
 test('TextBlockParser returns the cleaned text when the embedded thinking block is empty', function (): void {
     $parser = new TextBlockParser();
 

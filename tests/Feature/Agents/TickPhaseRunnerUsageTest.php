@@ -317,34 +317,46 @@ test('scrubs data URLs out of persisted assistant text on a tool-call turn', fun
         ->and($row->content)->not->toContain('data:image/png;base64');
 });
 
-test('scrubs block text on a persisted tool-call row while preserving replay fields', function (): void {
+test('scrubs unsigned block text on a persisted tool-call row and preserves signed thinking byte-identical', function (): void {
     [$task, $runner] = makeTickToolCallTask('tick-block-scrub');
+
+    // Scrub coverage stays on unsigned blocks (signature ''); the signed
+    // thinking block must persist text+signature byte-identical or
+    // Anthropic replay would send modified text with the original
+    // signature. Its text is valid UTF-8 here because content_blocks is
+    // a JSON column; invalid-UTF-8 preservation is pinned in
+    // HistoryRowWriterTest::buildRow.
+    $signedText = 'Plan Bild: data:image/png;base64,iVBORw0KGgo= Ende';
 
     $row = recordTickToolCallBatch(
         $runner,
         $task,
         'Hallo Lena',
         [
-            ContentBlock::thinking("Plan \xFF\xFE Bild: data:image/png;base64,iVBORw0KGgo= Ende", 'sig-1'),
+            ContentBlock::thinking("Plan \xFF\xFE Bild: data:image/png;base64,iVBORw0KGgo= Ende", ''),
+            ContentBlock::thinking($signedText, 'sig-1'),
             ContentBlock::text("Hallo \xFF Lena data:image/png;base64,iVBORw0KGgo= Ende"),
             ContentBlock::toolUse('call_1', 'read_url', ['url' => 'https://example.test']),
         ],
         [tickReadUrlCall()],
     );
 
-    expect($row->content_blocks)->toBeArray()->toHaveCount(3)
+    expect($row->content_blocks)->toBeArray()->toHaveCount(4)
         ->and($row->content_blocks[0]['type'])->toBe('thinking')
-        ->and($row->content_blocks[0]['signature'])->toBe('sig-1')
+        ->and($row->content_blocks[0]['signature'])->toBe('')
         ->and(mb_check_encoding((string) $row->content_blocks[0]['text'], 'UTF-8'))->toBeTrue()
         ->and($row->content_blocks[0]['text'])->toContain('Plan')
         ->and($row->content_blocks[0]['text'])->toContain('[data-omitted]')
         ->and($row->content_blocks[0]['text'])->not->toContain('data:image/png;base64')
         ->and($row->content_blocks[0]['text'])->not->toContain("\xFF")
-        ->and($row->content_blocks[1]['type'])->toBe('text')
-        ->and(mb_check_encoding((string) $row->content_blocks[1]['text'], 'UTF-8'))->toBeTrue()
-        ->and($row->content_blocks[1]['text'])->toContain('[data-omitted]')
-        ->and($row->content_blocks[1]['text'])->not->toContain('data:image/png;base64')
-        ->and($row->content_blocks[2])->toMatchArray([
+        ->and($row->content_blocks[1]['type'])->toBe('thinking')
+        ->and($row->content_blocks[1]['signature'])->toBe('sig-1')
+        ->and($row->content_blocks[1]['text'])->toBe($signedText)
+        ->and($row->content_blocks[2]['type'])->toBe('text')
+        ->and(mb_check_encoding((string) $row->content_blocks[2]['text'], 'UTF-8'))->toBeTrue()
+        ->and($row->content_blocks[2]['text'])->toContain('[data-omitted]')
+        ->and($row->content_blocks[2]['text'])->not->toContain('data:image/png;base64')
+        ->and($row->content_blocks[3])->toMatchArray([
             'type' => 'tool_use',
             'text' => null,
             'toolUseId' => 'call_1',

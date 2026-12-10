@@ -233,8 +233,8 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
     {
         $choice = $data['choices'][0] ?? [];
         $message = $choice['message'] ?? [];
-        $blocks = $this->resolveMessageBlocks($message);
-        $parsedContent = LLMContentParser::parse($blocks);
+        $resolved = $this->resolveMessageBlocks($message);
+        $parsedContent = LLMContentParser::parse($resolved['blocks']);
 
         $finishReason = is_string($choice['finish_reason'] ?? null) ? $choice['finish_reason'] : null;
         if ($finishReason === 'tool_calls') {
@@ -242,7 +242,7 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
         }
 
         $usage = $this->buildUsage(is_array($data['usage'] ?? null) ? $data['usage'] : null);
-        $parsedContent = $this->promoteOrphanedReasoning($parsedContent, $finishReason, $usage);
+        $parsedContent = $this->promoteOrphanedReasoning($parsedContent, $finishReason, $usage, $resolved['promotable']);
         return $this->buildTextResponse($data, $parsedContent, $usage);
     }
 
@@ -260,8 +260,13 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
      * of forwarding them, so a mid-task driver switch cannot break
      * Anthropic chain continuity.
      *
+     * Text the split produced is flagged `alreadySplit` so the parser
+     * does not extract it a second time. `promotable` is false when the
+     * structured field held incomplete tagged reasoning, which must
+     * stay reasoning even on an empty-content turn.
+     *
      * @param  array<string, mixed> $message
-     * @return list<array<string, mixed>>
+     * @return array{blocks: list<array<string, mixed>>, promotable: bool}
      */
     private function resolveMessageBlocks(array $message): array
     {
@@ -290,6 +295,7 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
                         $arrayReasoningParts[] = $split['reasoning'];
                     }
                     $part['text'] = $split['text'];
+                    $part['alreadySplit'] = true;
                 }
                 $arrayBlocks[] = $part;
             }
@@ -315,13 +321,13 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
             $blocks[] = ['type' => 'thinking', 'thinking' => $totalReasoning, 'signature' => ''];
         }
         if ($cleanedText !== '') {
-            $blocks[] = ['type' => 'text', 'text' => $cleanedText];
+            $blocks[] = ['type' => 'text', 'text' => $cleanedText, 'alreadySplit' => true];
         }
         foreach ($arrayBlocks as $part) {
             $blocks[] = $part;
         }
 
-        return $blocks;
+        return ['blocks' => $blocks, 'promotable' => $structured['promotable']];
     }
 
     /**
@@ -332,7 +338,7 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
      * doesn't surface an empty reasoning block.
      *
      * @param  array<string, mixed> $message
-     * @return array{text: string, reasoning: string}
+     * @return array{text: string, reasoning: string, promotable: bool}
      */
     private function extractStructuredReasoning(array $message): array
     {
@@ -354,11 +360,11 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
                 return $this->splitUnclosedOrMismatchedReasoning($split['text']);
             }
             if ($split['reasoning'] === '' && !$this->containsReasoningTag($trimmed)) {
-                return ['text' => '', 'reasoning' => $trimmed];
+                return ['text' => '', 'reasoning' => $trimmed, 'promotable' => true];
             }
-            return ['text' => $split['text'], 'reasoning' => $split['reasoning']];
+            return ['text' => $split['text'], 'reasoning' => $split['reasoning'], 'promotable' => true];
         }
-        return ['text' => '', 'reasoning' => ''];
+        return ['text' => '', 'reasoning' => '', 'promotable' => true];
     }
 
     private function containsReasoningTag(string $value): bool
@@ -372,17 +378,23 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
      * the first marker stays text, mirroring split(). With a closing
      * marker present the tail after the last close is text too — a
      * mismatched close still ends the tagged region; without one the
-     * remainder is reasoning with markers stripped.
+     * remainder is reasoning with markers stripped. A further opening
+     * marker in the tail starts a trailing unclosed region: text before
+     * it stays text, the rest is reasoning.
      *
-     * @return array{text: string, reasoning: string}
+     * An unclosed region makes the result non-promotable — the provider
+     * marked the text as reasoning by leaving its tag open.
+     *
+     * @return array{text: string, reasoning: string, promotable: bool}
      */
     private function splitUnclosedOrMismatchedReasoning(string $value): array
     {
         $markerPattern = '/<\s*\/?\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i';
         $closePattern = '/<\s*\/\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\s*>/i';
+        $openPattern = '/<\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i';
 
         if (preg_match($markerPattern, $value, $first, PREG_OFFSET_CAPTURE) !== 1) {
-            return ['text' => '', 'reasoning' => trim($value)];
+            return ['text' => '', 'reasoning' => trim($value), 'promotable' => true];
         }
 
         $firstOffset = (int) $first[0][1];
@@ -391,22 +403,50 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
 
         $closeCount = preg_match_all($closePattern, $remainder, $closes, PREG_OFFSET_CAPTURE);
         if ($closeCount === false || $closeCount === 0) {
+            $reasoning = trim($this->stripReasoningMarkers($remainder));
+
             return [
                 'text' => $prefix,
-                'reasoning' => trim($this->stripReasoningMarkers($remainder)),
+                'reasoning' => $reasoning,
+                'promotable' => $reasoning === '',
             ];
         }
 
         $closeTag = (string) $closes[0][$closeCount - 1][0];
         $closeOffset = (int) $closes[0][$closeCount - 1][1];
         $tail = trim(substr($remainder, $closeOffset + strlen($closeTag)));
+        $headReasoning = trim($this->stripReasoningMarkers(substr($remainder, 0, $closeOffset)));
+
+        $textParts = [$prefix];
+        $reasoningParts = [$headReasoning];
+        $incomplete = false;
+        if (preg_match($openPattern, $tail, $openMatch, PREG_OFFSET_CAPTURE) === 1) {
+            $openOffset = (int) $openMatch[0][1];
+            $beforeOpen = trim(substr($tail, 0, $openOffset));
+            if ($beforeOpen !== '') {
+                $textParts[] = $beforeOpen;
+            }
+            $trailingReasoning = trim($this->stripReasoningMarkers(substr($tail, $openOffset)));
+            if ($trailingReasoning !== '') {
+                $reasoningParts[] = $trailingReasoning;
+            }
+            $incomplete = true;
+        } elseif ($tail !== '') {
+            $textParts[] = $tail;
+        }
+
+        $reasoning = implode("\n\n", array_filter(
+            $reasoningParts,
+            static fn(string $part): bool => $part !== '',
+        ));
 
         return [
             'text' => implode("\n\n", array_filter(
-                [$prefix, $tail],
+                $textParts,
                 static fn(string $part): bool => $part !== '',
             )),
-            'reasoning' => trim($this->stripReasoningMarkers(substr($remainder, 0, $closeOffset))),
+            'reasoning' => $reasoning,
+            'promotable' => !$incomplete || $reasoning === '',
         ];
     }
 
@@ -424,12 +464,14 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
      * ambiguity logged. Text path only: never on tool-call or truncated
      * (`length`) turns. Thinking blocks are dropped on promotion because
      * the outbound Chat Completions shape flattens them to text parts,
-     * which would replay the promoted text twice.
+     * which would replay the promoted text twice. Incomplete tagged
+     * reasoning (`$promotable === false`) is never promoted: the open
+     * tag marks it as reasoning the provider did not finish.
      *
      * @param  array{contentBlocks: list<ContentBlock>, textContent: string} $parsedContent
      * @return array{contentBlocks: list<ContentBlock>, textContent: string}
      */
-    private function promoteOrphanedReasoning(array $parsedContent, ?string $finishReason, Usage $usage): array
+    private function promoteOrphanedReasoning(array $parsedContent, ?string $finishReason, Usage $usage, bool $promotable): array
     {
         if ($finishReason === 'tool_calls' || trim($parsedContent['textContent']) !== '') {
             return $parsedContent;
@@ -442,6 +484,13 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
             }
         }
         if ($thinkingTexts === []) {
+            return $parsedContent;
+        }
+
+        if (!$promotable) {
+            $this->logger?->debug('Not promoting incomplete tagged reasoning on an empty-content turn.', [
+                'model' => $this->model,
+            ]);
             return $parsedContent;
         }
 

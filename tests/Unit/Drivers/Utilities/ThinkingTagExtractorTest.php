@@ -325,6 +325,31 @@ test('split handles large repeated-open payloads without taking the PCRE fallbac
         ->and($closedResult['reasoning'])->toContain($open);
 });
 
+test('split leaves large mismatched-only payloads byte-identical without rescanning each opener', function (): void {
+    // No tag name appears as both opener and closer, so the balanced
+    // scan must be skipped: running it would rescan the remaining
+    // suffix from every opener (quadratic) before failing at EOF.
+    $filler = str_repeat('x', 100) . ' ';
+    $raw = str_repeat(tte_mm_open() . $filler, 2000) . str_repeat(tte_ns_close('mm:thought'), 2000);
+
+    $startedAt = microtime(true);
+    $result = ThinkingTagExtractor::split($raw);
+    $elapsed = microtime(true) - $startedAt;
+
+    expect($result['text'])->toBe($raw)
+        ->and($result['reasoning'])->toBe('')
+        ->and($elapsed)->toBeLessThan(2.0);
+});
+
+test('split leaves differently-namespaced tags untouched', function (): void {
+    $raw = tte_ns_open('a:think') . 'x' . tte_ns_close('b:think') . 'tail';
+
+    $result = ThinkingTagExtractor::split($raw);
+
+    expect($result['text'])->toBe($raw)
+        ->and($result['reasoning'])->toBe('');
+});
+
 test('split logs a warning when PCRE fails and returns the raw payload', function (): void {
     $filler = str_repeat('x', 100) . ' ';
     $closed = str_repeat(tte_tag_open() . $filler, 3000) . tte_tag_close() . 'tail';

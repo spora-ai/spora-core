@@ -61,10 +61,14 @@ final class HistoryRowWriter
                 static function (\Spora\Drivers\ValueObjects\ContentBlock $block): array {
                     $array = $block->toArray();
                     // Blocks are what replay sends back, so their text must be
-                    // as scrubbed as the content column. Opaque fields
+                    // as scrubbed as the content column — except a signed
+                    // block, whose text and signature must replay
+                    // byte-identical (ContentBlock contract); scrubbing the
+                    // text would invalidate the signature. Opaque fields
                     // (signature/data) and tool inputs stay byte-identical for
                     // replay continuity; clean text passes through unchanged.
-                    if (is_string($array['text'] ?? null)) {
+                    $isSigned = is_string($array['signature'] ?? null) && $array['signature'] !== '';
+                    if (!$isSigned && is_string($array['text'] ?? null)) {
                         $array['text'] = ScrubDataUrls::scrub(Utf8Sanitizer::scrubString($array['text']));
                     }
                     return $array;

@@ -102,6 +102,56 @@ it('rejects an option with empty label', function (): void {
         ->and($result->content)->toContain('empty label');
 });
 
+it('refuses the whole options list when one option is nested past the envelope depth cap', function (): void {
+    $option = ['label' => 'C'];
+    for ($i = 0; $i < 17; $i++) {
+        $option = ['item' => $option];
+    }
+
+    $result = askUserQuestionTool()->execute([
+        'questions' => [
+            [
+                'question' => 'q',
+                'header'   => 'h',
+                'options'  => [['label' => 'A'], ['label' => 'B'], $option],
+            ],
+        ],
+    ], 1, 1);
+    expect($result->success)->toBeFalse()
+        ->and($result->content)->toContain("'options' list");
+});
+
+it('accepts options nested exactly at the envelope depth cap', function (): void {
+    $taskId = createAskTestTask();
+    $option = ['label' => 'A'];
+    for ($i = 0; $i < 16; $i++) {
+        $option = ['item' => $option];
+    }
+
+    $elementShaped = askUserQuestionTool()->execute([
+        'questions' => [[
+            'question' => 'q',
+            'header'   => 'h',
+            'options'  => [$option, ['label' => 'B']],
+        ]],
+    ], 1, $taskId);
+    expect($elementShaped->success)->toBeTrue();
+
+    $rootShaped = [['label' => 'A'], ['label' => 'B']];
+    for ($i = 0; $i < 16; $i++) {
+        $rootShaped = ['item' => $rootShaped];
+    }
+
+    $rootResult = askUserQuestionTool()->execute([
+        'questions' => [[
+            'question' => 'q',
+            'header'   => 'h',
+            'options'  => $rootShaped,
+        ]],
+    ], 1, $taskId);
+    expect($rootResult->success)->toBeTrue();
+});
+
 it('rejects when running without a task id', function (): void {
     $result = askUserQuestionTool()->execute([
         'questions' => [validQuestion('h', 'q')],

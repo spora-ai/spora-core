@@ -23,7 +23,9 @@ final class LLMContentParser
      * `message.reasoning`, or inline reasoning tags extracted via
      * {@see ThinkingTagExtractor::split()}. The Anthropic outbound path
      * drops unsigned thinking blocks so a mid-task driver switch
-     * cannot break the Anthropic chain-continuity contract.
+     * cannot break the Anthropic chain-continuity contract. Text blocks
+     * a caller has already split carry `alreadySplit => true` and skip
+     * the second extraction in {@see TextBlockParser}.
      *
      * @param string|array<int, mixed>|null $rawContent
      * @return array{contentBlocks: list<ContentBlock>, textContent: string}

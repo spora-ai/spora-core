@@ -110,7 +110,7 @@ TEXT,
     items: [
         'type' => 'object',
         'properties' => [
-            'id'          => ['type' => 'string', 'description' => 'Stable handle; omit to have one derived from `content`.'],
+            'id'          => ['type' => 'string', 'description' => 'Stable handle; omit on op=write to have one generated (read it back from `data.items[i].id`). A content-derived slug is generated only on op=add.'],
             'content'     => ['type' => 'string', 'description' => 'Imperative description of the task.'],
             'activeForm'  => ['type' => 'string', 'description' => 'Present-continuous label shown while in progress.'],
             'active_form' => ['type' => 'string', 'description' => 'Snake-case alias of `activeForm`.'],

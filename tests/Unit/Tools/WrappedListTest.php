@@ -70,13 +70,88 @@ it('unwrapToList flattens uniformly falsy envelope payloads to a one-element lis
         ->and(WrappedList::unwrapToList(['item' => '']))->toBe(['']);
 });
 
-it('unwrapToList returns [] for an envelope nested past the depth cap', function (): void {
+it('unwrapToList returns null for an envelope nested past the depth cap', function (): void {
     $payload = ['label' => 'A'];
     for ($i = 0; $i < 20; $i++) {
         $payload = ['item' => $payload];
     }
 
-    expect(WrappedList::unwrapToList($payload))->toBe([]);
+    expect(WrappedList::unwrapToList($payload))->toBeNull();
+});
+
+it('unwrapToList allows exactly 16 nested envelopes around a list', function (): void {
+    $payload = [['label' => 'A'], ['label' => 'B']];
+    for ($i = 0; $i < 16; $i++) {
+        $payload = ['item' => $payload];
+    }
+
+    expect(WrappedList::unwrapToList($payload))->toBe([
+        ['label' => 'A'],
+        ['label' => 'B'],
+    ]);
+});
+
+it('unwrapToList allows exactly 16 nested envelopes around a list element', function (): void {
+    $element = ['label' => 'A'];
+    for ($i = 0; $i < 16; $i++) {
+        $element = ['item' => $element];
+    }
+
+    expect(WrappedList::unwrapToList([$element, ['label' => 'B']]))->toBe([
+        ['label' => 'A'],
+        ['label' => 'B'],
+    ]);
+});
+
+it('unwrapToList returns null when a root envelope is nested 17 deep', function (): void {
+    $payload = [['label' => 'A'], ['label' => 'B']];
+    for ($i = 0; $i < 17; $i++) {
+        $payload = ['item' => $payload];
+    }
+
+    expect(WrappedList::unwrapToList($payload))->toBeNull();
+});
+
+it('unwrapToList fails the whole list when one element is nested 17 deep', function (): void {
+    $element = ['label' => 'C'];
+    for ($i = 0; $i < 17; $i++) {
+        $element = ['item' => $element];
+    }
+
+    expect(WrappedList::unwrapToList([
+        ['label' => 'A'],
+        ['label' => 'B'],
+        $element,
+    ]))->toBeNull();
+});
+
+it('unwrapToList keeps a 16-deep element alongside plain siblings', function (): void {
+    $element = ['label' => 'C'];
+    for ($i = 0; $i < 16; $i++) {
+        $element = ['item' => $element];
+    }
+
+    expect(WrappedList::unwrapToList([
+        ['label' => 'A'],
+        ['label' => 'B'],
+        $element,
+    ]))->toBe([
+        ['label' => 'A'],
+        ['label' => 'B'],
+        ['label' => 'C'],
+    ]);
+});
+
+it('unwrapToList still yields [] for valid empty envelopes at the cap', function (): void {
+    $payload = [];
+    for ($i = 0; $i < 16; $i++) {
+        $payload = ['item' => $payload];
+    }
+
+    expect(WrappedList::unwrapToList($payload))->toBe([])
+        ->and(WrappedList::unwrapToList([['item' => []], ['label' => 'A']]))->toBe([
+            ['label' => 'A'],
+        ]);
 });
 
 it('unwrapToList unwraps 10 alternating envelope and list levels (cap counts envelopes only)', function (): void {

@@ -59,19 +59,49 @@ final class ThinkingTagExtractor
         }
 
         if ($hasClosingTag === 1) {
-            $callbackResult = preg_replace_callback(
-                self::pattern(),
-                static function (array $match) use (&$reasoningParts, &$tagFound): string {
-                    $tagFound = true;
-                    $reasoningParts[] = (string) ($match[2] ?? '');
-                    return '';
-                },
-                $rawContent,
-            );
-            if ($callbackResult === null || preg_last_error() !== 0) {
+            // The closers present must share a name with an opener:
+            // otherwise the backreference fails only at EOF after
+            // rescanning the suffix from every opener (quadratic on
+            // mismatched payloads). Two name scans stay linear and
+            // mismatched-only input falls through untouched below.
+            $openingMatches = [];
+            $openingCount = preg_match_all(self::openingTagPattern(), $rawContent, $openingMatches);
+            if ($openingCount === false || preg_last_error() !== 0) {
                 return self::failureFallback($rawContent, $logger);
             }
-            $cleaned = $callbackResult;
+            $closingMatches = [];
+            $closingCount = preg_match_all(self::orphanClosePattern(), $rawContent, $closingMatches);
+            if ($closingCount === false || preg_last_error() !== 0) {
+                return self::failureFallback($rawContent, $logger);
+            }
+
+            $closingNameSet = [];
+            foreach (($closingMatches[1] ?? []) as $closingName) {
+                $closingNameSet[strtolower((string) $closingName)] = true;
+            }
+            $hasBalancedPair = false;
+            foreach (($openingMatches[1] ?? []) as $openingName) {
+                if (isset($closingNameSet[strtolower((string) $openingName)])) {
+                    $hasBalancedPair = true;
+                    break;
+                }
+            }
+
+            if ($hasBalancedPair) {
+                $callbackResult = preg_replace_callback(
+                    self::pattern(),
+                    static function (array $match) use (&$reasoningParts, &$tagFound): string {
+                        $tagFound = true;
+                        $reasoningParts[] = (string) ($match[2] ?? '');
+                        return '';
+                    },
+                    $rawContent,
+                );
+                if ($callbackResult === null || preg_last_error() !== 0) {
+                    return self::failureFallback($rawContent, $logger);
+                }
+                $cleaned = $callbackResult;
+            }
         }
 
         if (!$tagFound) {
@@ -158,15 +188,15 @@ final class ThinkingTagExtractor
         return '/<\s*((?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought))\b[^>]*>(.*?)<\/\s*\1\s*>/is';
     }
 
-    /** Any opening tag of a known reasoning name, namespaces included. */
+    /** Any opening tag of a known reasoning name, namespaces included; group 1 is the full name. */
     private static function openingTagPattern(): string
     {
-        return '/<\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i';
+        return '/<\s*((?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought))\b[^>]*>/i';
     }
 
-    /** A closing tag of a known reasoning name, namespaces included. */
+    /** A closing tag of a known reasoning name, namespaces included; group 1 is the full name. */
     private static function orphanClosePattern(): string
     {
-        return '/<\s*\/\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\s*>/i';
+        return '/<\s*\/\s*((?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought))\s*>/i';
     }
 }
