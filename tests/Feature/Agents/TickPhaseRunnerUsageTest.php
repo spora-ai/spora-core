@@ -317,6 +317,42 @@ test('scrubs data URLs out of persisted assistant text on a tool-call turn', fun
         ->and($row->content)->not->toContain('data:image/png;base64');
 });
 
+test('scrubs block text on a persisted tool-call row while preserving replay fields', function (): void {
+    [$task, $runner] = makeTickToolCallTask('tick-block-scrub');
+
+    $row = recordTickToolCallBatch(
+        $runner,
+        $task,
+        'Hallo Lena',
+        [
+            ContentBlock::thinking("Plan \xFF\xFE Bild: data:image/png;base64,iVBORw0KGgo= Ende", 'sig-1'),
+            ContentBlock::text("Hallo \xFF Lena data:image/png;base64,iVBORw0KGgo= Ende"),
+            ContentBlock::toolUse('call_1', 'read_url', ['url' => 'https://example.test']),
+        ],
+        [tickReadUrlCall()],
+    );
+
+    expect($row->content_blocks)->toBeArray()->toHaveCount(3)
+        ->and($row->content_blocks[0]['type'])->toBe('thinking')
+        ->and($row->content_blocks[0]['signature'])->toBe('sig-1')
+        ->and(mb_check_encoding((string) $row->content_blocks[0]['text'], 'UTF-8'))->toBeTrue()
+        ->and($row->content_blocks[0]['text'])->toContain('Plan')
+        ->and($row->content_blocks[0]['text'])->toContain('[data-omitted]')
+        ->and($row->content_blocks[0]['text'])->not->toContain('data:image/png;base64')
+        ->and($row->content_blocks[0]['text'])->not->toContain("\xFF")
+        ->and($row->content_blocks[1]['type'])->toBe('text')
+        ->and(mb_check_encoding((string) $row->content_blocks[1]['text'], 'UTF-8'))->toBeTrue()
+        ->and($row->content_blocks[1]['text'])->toContain('[data-omitted]')
+        ->and($row->content_blocks[1]['text'])->not->toContain('data:image/png;base64')
+        ->and($row->content_blocks[2])->toMatchArray([
+            'type' => 'tool_use',
+            'text' => null,
+            'toolUseId' => 'call_1',
+            'toolName' => 'read_url',
+            'toolInput' => ['url' => 'https://example.test'],
+        ]);
+});
+
 test('round-trips a tool-call row with text through MessageHistoryBuilder without pairing faults', function (): void {
     [$task, $runner] = makeTickToolCallTask('tick-roundtrip');
 

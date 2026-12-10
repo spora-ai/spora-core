@@ -106,7 +106,7 @@ final class WrappedList
         if (!is_array($payload) || !array_is_list($payload)) {
             return [$payload];
         }
-        return self::flattenElements($payload, $depth + 1);
+        return self::flattenElements($payload, $depth);
     }
 
     private static function flattenElements(array $list, int $depth): array

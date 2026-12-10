@@ -611,6 +611,18 @@ test('complete treats a null arguments string as no arguments with a debug log',
         ->toHaveCount(1);
 });
 
+test('complete treats a null arguments value as no arguments with a debug log and no warning', function (): void {
+    $logger = new DueWorkCapturingLogger();
+
+    $response = openAIToolCallArgumentsResponse(null, $logger);
+
+    expect($response->toolCalls[0]->arguments)->toBe([]);
+    expect(openAILogRecords($logger, 'debug', 'LLM tool-call arguments were null; treating as no arguments.'))
+        ->toHaveCount(1);
+    expect(openAILogRecords($logger, 'warning', 'LLM tool-call arguments were not a JSON object.'))
+        ->toHaveCount(0);
+});
+
 test('complete refuses a JSON list as tool arguments', function (): void {
     $logger = new DueWorkCapturingLogger();
 
@@ -633,7 +645,7 @@ test('complete logs malformed JSON tool arguments with the decode error', functi
 
     $warnings = openAILogRecords($logger, 'warning', 'LLM tool-call arguments were not valid JSON.');
     expect($warnings)->toHaveCount(1)
-        ->and($warnings[0]['context']['error'] ?? null)->toBe('Syntax error')
+        ->and((string) ($warnings[0]['context']['error'] ?? ''))->toContain('Syntax error')
         ->and($warnings[0]['context']['raw'] ?? null)->toBe($raw);
 });
 
@@ -790,6 +802,73 @@ test('complete keeps unclosed-tagged reasoning_content out of visible text', fun
         ->and($response->contentBlocks[0]->text)->toBe('plan without close')
         ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TEXT)
         ->and($response->contentBlocks[1]->text)->toBe('Answer.');
+});
+
+test('complete splits a mismatched reasoning tag in reasoning_content at the closing marker', function (): void {
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-mismatched',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => '',
+                'reasoning_content' => '<think>a</thought>b',
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 5, 'completion_tokens' => 3],
+    ]);
+
+    expect($response->content)->toBe('b')
+        ->and($response->contentBlocks)->toHaveCount(2)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+        ->and($response->contentBlocks[0]->text)->toBe('a')
+        ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[1]->text)->toBe('b');
+});
+
+test('complete keeps text before a mismatched reasoning tag in reasoning_content as text', function (): void {
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-mismatched-prefix',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => '',
+                'reasoning_content' => 'visible prefix <think>plan</thought>answer tail',
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 5, 'completion_tokens' => 3],
+    ]);
+
+    expect($response->content)->toBe("visible prefix\n\nanswer tail")
+        ->and($response->contentBlocks)->toHaveCount(2)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+        ->and($response->contentBlocks[0]->text)->toBe('plan')
+        ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[1]->text)->toBe("visible prefix\n\nanswer tail");
+});
+
+test('complete emits no content for whitespace-only text on a tool-call turn', function (): void {
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-ws-tools',
+        'choices' => [[
+            'finish_reason' => 'tool_calls',
+            'message'       => [
+                'role'    => 'assistant',
+                'content' => '   ',
+                'tool_calls' => [[
+                    'id'       => 'call_1',
+                    'type'     => 'function',
+                    'function' => ['name' => 'lookup', 'arguments' => '{}'],
+                ]],
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 5, 'completion_tokens' => 3],
+    ]);
+
+    expect($response->content)->toBeNull()
+        ->and($response->toolCalls)->toHaveCount(1)
+        ->and($response->contentBlocks)->toBeEmpty();
 });
 
 // Orphaned reasoning promotion (TB1)

@@ -79,6 +79,15 @@ it('unwrapToList returns [] for an envelope nested past the depth cap', function
     expect(WrappedList::unwrapToList($payload))->toBe([]);
 });
 
+it('unwrapToList unwraps 10 alternating envelope and list levels (cap counts envelopes only)', function (): void {
+    $payload = ['label' => 'A'];
+    for ($i = 0; $i < 10; $i++) {
+        $payload = ['item' => [$payload]];
+    }
+
+    expect(WrappedList::unwrapToList($payload))->toBe([['label' => 'A']]);
+});
+
 it('unwrapToList passes a 20-deep plain list through unchanged (cap bites envelopes only)', function (): void {
     $payload = ['leaf'];
     for ($i = 0; $i < 20; $i++) {

@@ -381,9 +381,7 @@ it('a sub_agent_continue call without task_id tells the model what to add', func
         ->and($record->result_content)->not->toContain('approved arguments');
 })->afterEach(fn() => Spora\Core\Database::resetBootState());
 
-// ---------------------------------------------------------------------------
 // ask_user_question: recursively nested envelope parks flat options
-// ---------------------------------------------------------------------------
 
 it('executor parks a recursively nested questions payload with flat options', function (): void {
     $tool = new Spora\Tools\AskUserQuestionTool();

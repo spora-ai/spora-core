@@ -48,9 +48,13 @@ final class LLMContentParser
     {
         $cleaned = ThinkingTagExtractor::strip($rawContent);
 
+        // Tag-free payloads keep their exact bytes (D10), so a
+        // whitespace-only payload arrives verbatim; it is not content.
+        $isBlank = trim($cleaned) === '';
+
         return [
-            'contentBlocks' => $cleaned !== '' ? [ContentBlock::text($cleaned)] : [],
-            'textContent' => $cleaned,
+            'contentBlocks' => $isBlank ? [] : [ContentBlock::text($cleaned)],
+            'textContent' => $isBlank ? '' : $cleaned,
         ];
     }
 

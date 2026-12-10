@@ -19,9 +19,13 @@ final class TextBlockParser implements ContentBlockParser
     {
         $text = ThinkingTagExtractor::strip((string) ($block['text'] ?? ''));
 
+        // Tag-free payloads keep their exact bytes (D10), so a
+        // whitespace-only payload arrives verbatim; it is not a block.
+        $isBlank = trim($text) === '';
+
         return new ParsedContentBlock(
-            textContent: $text,
-            contentBlock: $text !== '' ? ContentBlock::text($text) : null,
+            textContent: $isBlank ? '' : $text,
+            contentBlock: $isBlank ? null : ContentBlock::text($text),
         );
     }
 }

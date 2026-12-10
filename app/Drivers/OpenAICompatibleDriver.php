@@ -349,13 +349,9 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
             // split() reports no reasoning both for untagged text (whose
             // whole value is reasoning) and for tagged shapes whose tail
             // is answer text. An unclosed/mismatched tag leaves the marker
-            // in the split text — this field is reasoning by definition,
-            // so keep the whole value as reasoning (marker stripped)
-            // instead of leaking it into visible text.
+            // in the split text; the fallback below splits it explicitly.
             if ($split['reasoning'] === '' && $this->containsReasoningTag($split['text'])) {
-                $stripped = preg_replace('/<\s*\/?\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i', '', $trimmed);
-
-                return ['text' => '', 'reasoning' => trim($stripped ?? $trimmed)];
+                return $this->splitUnclosedOrMismatchedReasoning($split['text']);
             }
             if ($split['reasoning'] === '' && !$this->containsReasoningTag($trimmed)) {
                 return ['text' => '', 'reasoning' => $trimmed];
@@ -368,6 +364,55 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
     private function containsReasoningTag(string $value): bool
     {
         return preg_match('/<\s*\/?\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i', $value) === 1;
+    }
+
+    /**
+     * Fallback for an unclosed or mismatched tag pair that
+     * {@see ThinkingTagExtractor::split()} left in the text. Text before
+     * the first marker stays text, mirroring split(). With a closing
+     * marker present the tail after the last close is text too — a
+     * mismatched close still ends the tagged region; without one the
+     * remainder is reasoning with markers stripped.
+     *
+     * @return array{text: string, reasoning: string}
+     */
+    private function splitUnclosedOrMismatchedReasoning(string $value): array
+    {
+        $markerPattern = '/<\s*\/?\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i';
+        $closePattern = '/<\s*\/\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\s*>/i';
+
+        if (preg_match($markerPattern, $value, $first, PREG_OFFSET_CAPTURE) !== 1) {
+            return ['text' => '', 'reasoning' => trim($value)];
+        }
+
+        $firstOffset = (int) $first[0][1];
+        $prefix = trim(substr($value, 0, $firstOffset));
+        $remainder = substr($value, $firstOffset);
+
+        $closeCount = preg_match_all($closePattern, $remainder, $closes, PREG_OFFSET_CAPTURE);
+        if ($closeCount === false || $closeCount === 0) {
+            return [
+                'text' => $prefix,
+                'reasoning' => trim($this->stripReasoningMarkers($remainder)),
+            ];
+        }
+
+        $closeTag = (string) $closes[0][$closeCount - 1][0];
+        $closeOffset = (int) $closes[0][$closeCount - 1][1];
+        $tail = trim(substr($remainder, $closeOffset + strlen($closeTag)));
+
+        return [
+            'text' => implode("\n\n", array_filter(
+                [$prefix, $tail],
+                static fn(string $part): bool => $part !== '',
+            )),
+            'reasoning' => trim($this->stripReasoningMarkers(substr($remainder, 0, $closeOffset))),
+        ];
+    }
+
+    private function stripReasoningMarkers(string $value): string
+    {
+        return preg_replace('/<\s*\/?\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i', '', $value) ?? $value;
     }
 
     /**
@@ -467,16 +512,21 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
     {
         $toolCalls = [];
         foreach (($message['tool_calls'] ?? []) as $toolCall) {
+            $function = is_array($toolCall['function'] ?? null) ? $toolCall['function'] : [];
             $toolCalls[] = new ToolCall(
                 providerCallId: (string) ($toolCall['id'] ?? ''),
-                toolName: (string) ($toolCall['function']['name'] ?? ''),
-                arguments: $this->parseToolArguments($toolCall['function']['arguments'] ?? '{}'),
+                toolName: (string) ($function['name'] ?? ''),
+                // array_key_exists lets an explicit null reach the parser's
+                // debug path; ?? '{}' would swallow it as a missing key.
+                arguments: $this->parseToolArguments(
+                    array_key_exists('arguments', $function) ? $function['arguments'] : '{}',
+                ),
             );
         }
         $usage = $this->buildUsage(is_array($data['usage'] ?? null) ? $data['usage'] : null);
 
         return new LLMResponse(
-            content: $parsedContent['textContent'] !== '' ? $parsedContent['textContent'] : null,
+            content: trim($parsedContent['textContent']) !== '' ? $parsedContent['textContent'] : null,
             toolCalls: $toolCalls,
             inputTokens: $usage->inputTokens,
             outputTokens: $usage->outputTokens,
@@ -492,6 +542,10 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
     private function parseToolArguments(mixed $rawArguments): array
     {
         if (!is_string($rawArguments)) {
+            if ($rawArguments === null) {
+                $this->logger?->debug('LLM tool-call arguments were null; treating as no arguments.');
+                return [];
+            }
             if ($rawArguments === []) {
                 return [];
             }
