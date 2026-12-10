@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use Spora\Tools\AskUserQuestionTool;
 use Spora\Tools\PendingQuestion;
+use Spora\Tools\PendingQuestionBatch;
+use Spora\Tools\Schema\OperationSchemaFilter;
 
 function askUserQuestionTool(): AskUserQuestionTool
 {
@@ -145,6 +147,27 @@ it('emits a single-operation schema with the ask op', function (): void {
     $schema = askUserQuestionTool()->getParametersSchema();
     expect($schema['type'])->toBe('object')
         ->and($schema['properties'])->toHaveKey('questions');
+});
+
+it('declares an items schema for questions after filtering to the ask op', function (): void {
+    // Single op + required: true (bool), so filter() is a no-op and the
+    // items schema must survive it unchanged.
+    $schema = askUserQuestionTool()->getParametersSchema();
+    $filtered = OperationSchemaFilter::filter($schema, ['ask'], 'action');
+
+    $questions = $filtered['properties']['questions'];
+    expect($questions['minItems'])->toBe(PendingQuestionBatch::QUESTIONS_MIN)
+        ->and($questions['maxItems'])->toBe(PendingQuestionBatch::QUESTIONS_MAX)
+        ->and($questions['items']['required'])->toBe(['question', 'header', 'options'])
+        ->and(array_keys($questions['items']['properties']))->toContain('question', 'header', 'options', 'multiple', 'allowFreeText')
+        ->and($questions['items']['properties']['header']['maxLength'])->toBe(PendingQuestion::HEADER_MAX)
+        ->and($questions['items']['properties']['options']['minItems'])->toBe(PendingQuestion::OPTIONS_MIN)
+        ->and($questions['items']['properties']['options']['maxItems'])->toBe(PendingQuestion::OPTIONS_MAX)
+        ->and($questions['items']['properties']['options']['items']['required'])->toBe(['label'])
+        ->and(array_keys($questions['items']['properties']['options']['items']['properties']))->toContain('label', 'description');
+
+    $forOp = OperationSchemaFilter::filterForOperation($schema, 'ask');
+    expect($forOp['properties']['questions']['items']['required'])->toBe(['question', 'header', 'options']);
 });
 
 it('ships the ask op enabled and approval-free', function (): void {

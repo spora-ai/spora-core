@@ -28,7 +28,10 @@ final readonly class PendingQuestion
         $options = [];
         // The provider's `{"item": …}` envelope. The executor rebuilds the
         // parked question from this same raw input, so both sides unwrap.
-        foreach (WrappedList::unwrapToList($input['options'] ?? []) as $raw) {
+        // A non-array pass-through leaves no options; the tool's validation
+        // refuses that count, and foreaching a scalar would only warn.
+        $rawOptions = WrappedList::unwrapToList($input['options'] ?? []);
+        foreach (is_array($rawOptions) ? $rawOptions : [] as $raw) {
             if (!is_array($raw)) {
                 continue;
             }

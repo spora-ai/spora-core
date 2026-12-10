@@ -107,6 +107,17 @@ TEXT,
     type: 'array',
     description: 'For op=write: the new todo list. Empty array clears the list.',
     required: ['write'],
+    items: [
+        'type' => 'object',
+        'properties' => [
+            'id'          => ['type' => 'string', 'description' => 'Stable handle; omit to have one derived from `content`.'],
+            'content'     => ['type' => 'string', 'description' => 'Imperative description of the task.'],
+            'activeForm'  => ['type' => 'string', 'description' => 'Present-continuous label shown while in progress.'],
+            'active_form' => ['type' => 'string', 'description' => 'Snake-case alias of `activeForm`.'],
+            'status'      => ['type' => 'string', 'description' => 'Item status. Default `pending`.', 'enum' => ['pending', 'in_progress', 'completed']],
+        ],
+        'required' => ['content'],
+    ],
 )]
 #[ToolParameter(
     name: 'item',

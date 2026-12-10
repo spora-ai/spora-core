@@ -2,14 +2,18 @@
 
 declare(strict_types=1);
 
+use Psr\Log\LoggerInterface;
 use Spora\Drivers\Exceptions\LLMProviderException;
 use Spora\Drivers\Exceptions\LLMRateLimitException;
 use Spora\Drivers\Exceptions\LLMRetryableException;
 use Spora\Drivers\OpenAICompatibleDriver;
 use Spora\Drivers\OpenAIDriverOptions;
+use Spora\Drivers\ValueObjects\ContentBlock;
 use Spora\Drivers\ValueObjects\LLMRequest;
+use Spora\Drivers\ValueObjects\LLMResponse;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
+use Tests\Unit\Scheduling\DueWorkCapturingLogger;
 
 // Helpers
 
@@ -21,6 +25,64 @@ function makeOpenAIDriver(MockHttpClient $client): OpenAICompatibleDriver
         baseUrl: 'https://api.openai.com/v1',
         httpClient: $client,
     );
+}
+
+function makeOpenAIDriverWithLogger(MockHttpClient $client, LoggerInterface $logger): OpenAICompatibleDriver
+{
+    return new OpenAICompatibleDriver(
+        apiKey: 'test-key',
+        model: 'gpt-4o',
+        baseUrl: 'https://api.openai.com/v1',
+        httpClient: $client,
+        logger: $logger,
+    );
+}
+
+/**
+ * Log records at one level with an exact message (the driver also logs
+ * request/response debug lines, so level+message filtering is required).
+ *
+ * @return list<array{level: mixed, message: string, context: array<string, mixed>}>
+ */
+function openAILogRecords(DueWorkCapturingLogger $logger, string $level, string $message): array
+{
+    return array_values(array_filter(
+        $logger->records,
+        static fn(array $record): bool => $record['level'] === $level && $record['message'] === $message,
+    ));
+}
+
+/**
+ * @param array<string, mixed> $payload
+ */
+function openAIDriverComplete(array $payload, ?LoggerInterface $logger = null): LLMResponse
+{
+    $client = new MockHttpClient(new MockResponse(json_encode($payload), ['http_code' => 200]));
+    $driver = $logger !== null
+        ? makeOpenAIDriverWithLogger($client, $logger)
+        : makeOpenAIDriver($client);
+
+    return $driver->complete(makeRequest());
+}
+
+function openAIToolCallArgumentsResponse(mixed $arguments, ?LoggerInterface $logger = null): LLMResponse
+{
+    return openAIDriverComplete([
+        'id'      => 'chatcmpl-args',
+        'choices' => [[
+            'finish_reason' => 'tool_calls',
+            'message'       => [
+                'role'       => 'assistant',
+                'content'    => null,
+                'tool_calls' => [[
+                    'id'       => 'call_1',
+                    'type'     => 'function',
+                    'function' => ['name' => 'do_thing', 'arguments' => $arguments],
+                ]],
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 10, 'completion_tokens' => 5],
+    ], $logger);
 }
 
 function makeRequest(array $messages = []): LLMRequest
@@ -497,4 +559,449 @@ test('the current OpenAI generations accept image input', function (): void {
 
         expect($driver->supportsImageInput())->toBeTrue();
     }
+});
+
+// Tool argument parsing
+
+test('complete returns empty arguments instead of throwing on scalar JSON arguments', function (string $raw): void {
+    $logger = new DueWorkCapturingLogger();
+
+    $response = openAIToolCallArgumentsResponse($raw, $logger);
+
+    expect($response->toolCalls)->toHaveCount(1)
+        ->and($response->toolCalls[0]->arguments)->toBe([]);
+
+    $warnings = openAILogRecords($logger, 'warning', 'LLM tool-call arguments were not a JSON object.');
+    expect($warnings)->toHaveCount(1)
+        ->and($warnings[0]['context'])->toHaveKey('wrong-shape')
+        ->and($warnings[0]['context'])->not->toHaveKey('error');
+})->with(['5', '"str"', 'true', 'false']);
+
+test('complete returns empty arguments plus a warning for a non-string arguments value', function (): void {
+    $logger = new DueWorkCapturingLogger();
+
+    $response = openAIToolCallArgumentsResponse(5, $logger);
+
+    expect($response->toolCalls[0]->arguments)->toBe([]);
+
+    $warnings = openAILogRecords($logger, 'warning', 'LLM tool-call arguments were not a JSON object.');
+    expect($warnings)->toHaveCount(1)
+        ->and($warnings[0]['context']['type'] ?? null)->toBe('int');
+});
+
+test('complete treats an empty arguments string as no arguments with a debug log', function (): void {
+    $logger = new DueWorkCapturingLogger();
+
+    $response = openAIToolCallArgumentsResponse('', $logger);
+
+    expect($response->toolCalls[0]->arguments)->toBe([]);
+    expect(openAILogRecords($logger, 'debug', 'LLM tool-call arguments were empty; treating as no arguments.'))
+        ->toHaveCount(1);
+    expect(openAILogRecords($logger, 'warning', 'LLM tool-call arguments were not a JSON object.'))
+        ->toHaveCount(0);
+});
+
+test('complete treats a null arguments string as no arguments with a debug log', function (): void {
+    $logger = new DueWorkCapturingLogger();
+
+    $response = openAIToolCallArgumentsResponse('null', $logger);
+
+    expect($response->toolCalls[0]->arguments)->toBe([]);
+    expect(openAILogRecords($logger, 'debug', 'LLM tool-call arguments were null; treating as no arguments.'))
+        ->toHaveCount(1);
+});
+
+test('complete refuses a JSON list as tool arguments', function (): void {
+    $logger = new DueWorkCapturingLogger();
+
+    $response = openAIToolCallArgumentsResponse('[1,2]', $logger);
+
+    expect($response->toolCalls[0]->arguments)->toBe([]);
+
+    $warnings = openAILogRecords($logger, 'warning', 'LLM tool-call arguments were not a JSON object.');
+    expect($warnings)->toHaveCount(1)
+        ->and($warnings[0]['context']['wrong-shape'] ?? null)->toBe('array');
+});
+
+test('complete logs malformed JSON tool arguments with the decode error', function (): void {
+    $logger = new DueWorkCapturingLogger();
+    $raw = '{"to":"user@example.com"';
+
+    $response = openAIToolCallArgumentsResponse($raw, $logger);
+
+    expect($response->toolCalls[0]->arguments)->toBe([]);
+
+    $warnings = openAILogRecords($logger, 'warning', 'LLM tool-call arguments were not valid JSON.');
+    expect($warnings)->toHaveCount(1)
+        ->and($warnings[0]['context']['error'] ?? null)->toBe('Syntax error')
+        ->and($warnings[0]['context']['raw'] ?? null)->toBe($raw);
+});
+
+test('complete truncates a long malformed arguments string in the log without splitting a multibyte character', function (): void {
+    $logger = new DueWorkCapturingLogger();
+    $raw = '{"x":"' . str_repeat('é', 3000);
+
+    $response = openAIToolCallArgumentsResponse($raw, $logger);
+
+    expect($response->toolCalls[0]->arguments)->toBe([]);
+
+    $warnings = openAILogRecords($logger, 'warning', 'LLM tool-call arguments were not valid JSON.');
+    expect($warnings)->toHaveCount(1);
+
+    $loggedRaw = (string) ($warnings[0]['context']['raw'] ?? '');
+    expect(strlen($loggedRaw))->toBeLessThanOrEqual(512)
+        ->and(mb_check_encoding($loggedRaw, 'UTF-8'))->toBeTrue()
+        ->and(str_starts_with($loggedRaw, '{"x":"'))->toBeTrue();
+});
+
+test('complete returns empty arguments silently for an empty JSON object (guard)', function (): void {
+    $logger = new DueWorkCapturingLogger();
+
+    $response = openAIToolCallArgumentsResponse('{}', $logger);
+
+    expect($response->toolCalls[0]->arguments)->toBe([]);
+
+    $argumentRecords = array_filter(
+        $logger->records,
+        static fn(array $record): bool => str_starts_with($record['message'], 'LLM tool-call arguments'),
+    );
+    expect($argumentRecords)->toBe([]);
+});
+
+test('complete accepts an already-decoded associative arguments array (guard)', function (): void {
+    $response = openAIToolCallArgumentsResponse(['to' => 'user@example.com']);
+
+    expect($response->toolCalls[0]->arguments)->toBe(['to' => 'user@example.com']);
+});
+
+// Array content and structured reasoning
+
+test('complete surfaces inline reasoning from array content parts as a thinking block', function (): void {
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-array',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'    => 'assistant',
+                'content' => [
+                    ['type' => 'text', 'text' => 'Visible <think>internal plan</think> answer.'],
+                ],
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 10, 'completion_tokens' => 8],
+    ]);
+
+    expect($response->content)->toBe('Visible answer.')
+        ->and($response->contentBlocks)->toHaveCount(2)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+        ->and($response->contentBlocks[0]->text)->toBe('internal plan')
+        ->and($response->contentBlocks[0]->signature)->toBe('')
+        ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[1]->text)->toBe('Visible answer.');
+});
+
+test('complete prepends extracted array reasoning and preserves interleaved part order', function (): void {
+    // The image_url part has no ContentBlockParser, so it yields no block
+    // (pre-existing parser behaviour); the surviving blocks pin the order.
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-interleaved',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'    => 'assistant',
+                'content' => [
+                    ['type' => 'text', 'text' => 'Alpha <think>first internal</think> omega'],
+                    ['type' => 'image_url', 'image_url' => ['url' => 'https://example.com/cat.png']],
+                    ['type' => 'thinking', 'thinking' => 'provider thought', 'signature' => 'sig-1'],
+                    ['type' => 'tool_use', 'id' => 'call_9', 'name' => 'lookup', 'input' => ['q' => 'x']],
+                    ['type' => 'text', 'text' => 'Beta <think>second internal</think> gamma'],
+                ],
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 10, 'completion_tokens' => 12],
+    ]);
+
+    expect(array_map(static fn(ContentBlock $block): string => $block->type, $response->contentBlocks))
+        ->toBe([
+            ContentBlock::TYPE_THINKING,
+            ContentBlock::TYPE_TEXT,
+            ContentBlock::TYPE_THINKING,
+            ContentBlock::TYPE_TOOL_USE,
+            ContentBlock::TYPE_TEXT,
+        ])
+        ->and($response->contentBlocks[0]->text)->toBe("first internal\n\nsecond internal")
+        ->and($response->contentBlocks[1]->text)->toBe('Alpha omega')
+        ->and($response->contentBlocks[2]->text)->toBe('provider thought')
+        ->and($response->contentBlocks[2]->signature)->toBe('sig-1')
+        ->and($response->contentBlocks[3]->toolUseId)->toBe('call_9')
+        ->and($response->contentBlocks[3]->toolName)->toBe('lookup')
+        ->and($response->contentBlocks[3]->toolInput)->toBe(['q' => 'x'])
+        ->and($response->contentBlocks[4]->text)->toBe('Beta gamma');
+});
+
+test('complete splits a closing reasoning marker out of reasoning_content and keeps the tail as text', function (): void {
+    foreach (['', null] as $content) {
+        $response = openAIDriverComplete([
+            'id'      => 'chatcmpl-tail',
+            'choices' => [[
+                'finish_reason' => 'stop',
+                'message'       => [
+                    'role'             => 'assistant',
+                    'content'          => $content,
+                    'reasoning_content' => '<think>internal plan</think>The visible answer.',
+                ],
+            ]],
+            'usage' => [
+                'prompt_tokens' => 10,
+                'completion_tokens' => 6,
+                'completion_tokens_details' => ['reasoning_tokens' => 6],
+            ],
+        ]);
+
+        expect($response->content)->toBe('The visible answer.')
+            ->and($response->contentBlocks)->toHaveCount(2)
+            ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+            ->and($response->contentBlocks[0]->text)->toBe('internal plan')
+            ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TEXT)
+            ->and($response->contentBlocks[1]->text)->toBe('The visible answer.');
+    }
+});
+
+test('complete keeps unclosed-tagged reasoning_content out of visible text', function (): void {
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-unclosed',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => 'Answer.',
+                'reasoning_content' => '<think>plan without close',
+            ],
+        ]],
+        'usage' => [
+            'prompt_tokens' => 5,
+            'completion_tokens' => 3,
+        ],
+    ]);
+
+    expect($response->content)->toBe('Answer.')
+        ->and($response->contentBlocks)->toHaveCount(2)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+        ->and($response->contentBlocks[0]->text)->toBe('plan without close')
+        ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[1]->text)->toBe('Answer.');
+});
+
+// Orphaned reasoning promotion (TB1)
+
+test('complete promotes reasoning to text when the provider returns empty content', function (): void {
+    $logger = new DueWorkCapturingLogger();
+
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-tb1',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => '',
+                'reasoning_content' => 'The whole answer lives here.',
+            ],
+        ]],
+        'usage' => [
+            'prompt_tokens' => 10,
+            'completion_tokens' => 7,
+            'completion_tokens_details' => ['reasoning_tokens' => 7],
+        ],
+    ], $logger);
+
+    expect($response->content)->toBe('The whole answer lives here.')
+        ->and($response->contentBlocks)->toHaveCount(1)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[0]->text)->toBe('The whole answer lives here.');
+
+    $warnings = openAILogRecords($logger, 'warning', 'Promoted orphaned reasoning to visible text because the provider returned empty content.');
+    expect($warnings)->toHaveCount(1)
+        ->and($warnings[0]['context']['model'] ?? null)->toBe('gpt-4o')
+        ->and($warnings[0]['context']['completion_tokens'] ?? null)->toBe(7)
+        ->and($warnings[0]['context']['reasoning_tokens'] ?? null)->toBe(7);
+});
+
+test('complete promotes reasoning when content is null or whitespace only', function (): void {
+    foreach ([null, '   '] as $content) {
+        $response = openAIDriverComplete([
+            'id'      => 'chatcmpl-tb1-empty',
+            'choices' => [[
+                'finish_reason' => 'stop',
+                'message'       => [
+                    'role'             => 'assistant',
+                    'content'          => $content,
+                    'reasoning_content' => 'The only place the answer exists.',
+                ],
+            ]],
+            'usage' => [
+                'prompt_tokens' => 10,
+                'completion_tokens' => 9,
+                'completion_tokens_details' => ['reasoning_tokens' => 9],
+            ],
+        ]);
+
+        expect($response->content)->toBe('The only place the answer exists.')
+            ->and($response->contentBlocks)->toHaveCount(1)
+            ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_TEXT);
+    }
+});
+
+test('complete does not promote reasoning on a truncated turn (guard)', function (): void {
+    $logger = new DueWorkCapturingLogger();
+
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-length',
+        'choices' => [[
+            'finish_reason' => 'length',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => '',
+                'reasoning_content' => 'Only reasoning so far.',
+            ],
+        ]],
+        'usage' => [
+            'prompt_tokens' => 10,
+            'completion_tokens' => 7,
+            'completion_tokens_details' => ['reasoning_tokens' => 7],
+        ],
+    ], $logger);
+
+    expect($response->content)->toBe('')
+        ->and($response->contentBlocks)->toHaveCount(1)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+        ->and($response->contentBlocks[0]->text)->toBe('Only reasoning so far.');
+    expect(openAILogRecords($logger, 'warning', 'Promoted orphaned reasoning to visible text because the provider returned empty content.'))
+        ->toHaveCount(0);
+});
+
+test('complete promotes reasoning when finish_reason is absent', function (): void {
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-no-finish',
+        'choices' => [[
+            'message' => [
+                'role'             => 'assistant',
+                'content'          => '',
+                'reasoning_content' => 'Answer hidden in reasoning.',
+            ],
+        ]],
+        'usage' => [
+            'prompt_tokens' => 10,
+            'completion_tokens' => 4,
+            'completion_tokens_details' => ['reasoning_tokens' => 4],
+        ],
+    ]);
+
+    expect($response->content)->toBe('Answer hidden in reasoning.')
+        ->and($response->contentBlocks)->toHaveCount(1)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_TEXT);
+});
+
+test('complete keeps reasoning as reasoning on a tool-call turn (guard)', function (): void {
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-tb1-tools',
+        'choices' => [[
+            'finish_reason' => 'tool_calls',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => null,
+                'reasoning_content' => 'Plan: query first.',
+                'tool_calls'       => [[
+                    'id'       => 'call_1',
+                    'type'     => 'function',
+                    'function' => ['name' => 'lookup', 'arguments' => '{}'],
+                ]],
+            ],
+        ]],
+        'usage' => [
+            'prompt_tokens' => 10,
+            'completion_tokens' => 5,
+            'completion_tokens_details' => ['reasoning_tokens' => 5],
+        ],
+    ]);
+
+    expect($response->content)->toBeNull()
+        ->and($response->toolCalls)->toHaveCount(1)
+        ->and($response->contentBlocks)->toHaveCount(1)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+        ->and($response->contentBlocks[0]->text)->toBe('Plan: query first.');
+});
+
+test('complete merges every thinking block into one promoted text block at the first thinking position', function (): void {
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-merge',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'    => 'assistant',
+                'content' => [
+                    ['type' => 'thinking', 'thinking' => 'first thought', 'signature' => ''],
+                    ['type' => 'tool_use', 'id' => 'call_9', 'name' => 'lookup', 'input' => ['q' => 'x']],
+                    ['type' => 'thinking', 'thinking' => 'second thought', 'signature' => ''],
+                ],
+            ],
+        ]],
+        'usage' => [
+            'prompt_tokens' => 10,
+            'completion_tokens' => 8,
+            'completion_tokens_details' => ['reasoning_tokens' => 8],
+        ],
+    ]);
+
+    expect($response->content)->toBe("first thought\n\nsecond thought")
+        ->and($response->contentBlocks)->toHaveCount(2)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[0]->text)->toBe("first thought\n\nsecond thought")
+        ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TOOL_USE)
+        ->and($response->contentBlocks[1]->toolName)->toBe('lookup');
+});
+
+test('complete does not replay promoted reasoning twice', function (): void {
+    $promoted = openAIDriverComplete([
+        'id'      => 'chatcmpl-replay-src',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => '',
+                'reasoning_content' => 'REPLAY-UNIQUE answer text.',
+            ],
+        ]],
+        'usage' => [
+            'prompt_tokens' => 10,
+            'completion_tokens' => 6,
+            'completion_tokens_details' => ['reasoning_tokens' => 6],
+        ],
+    ]);
+
+    expect($promoted->content)->toBe('REPLAY-UNIQUE answer text.');
+
+    $capturedBody = [];
+    $client = new MockHttpClient(static function (string $method, string $url, array $options) use (&$capturedBody): MockResponse {
+        $capturedBody = json_decode($options['body'], true);
+
+        return new MockResponse(json_encode([
+            'id'      => 'cmp-replay',
+            'choices' => [['finish_reason' => 'stop', 'message' => ['content' => 'ok']]],
+            'usage'   => ['prompt_tokens' => 1, 'completion_tokens' => 1],
+        ]), ['http_code' => 200]);
+    });
+
+    makeOpenAIDriver($client)->complete(new LLMRequest(
+        systemPrompt: 'You are helpful.',
+        messages: [[
+            'role'    => 'assistant',
+            'content' => array_map(
+                static fn(ContentBlock $block): array => $block->toArray(),
+                $promoted->contentBlocks,
+            ),
+        ]],
+        tools: [],
+    ));
+
+    expect(substr_count((string) json_encode($capturedBody['messages'] ?? []), 'REPLAY-UNIQUE answer text.'))->toBe(1);
 });

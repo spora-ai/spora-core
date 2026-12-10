@@ -7,6 +7,7 @@ namespace Spora\Drivers\Responses;
 use Psr\Log\LoggerInterface;
 use Spora\Drivers\Exceptions\LLMProviderException;
 use Spora\Drivers\Utilities\ContentBlockParserRegistry;
+use Spora\Drivers\Utilities\ThinkingTagExtractor;
 use Spora\Drivers\ValueObjects\ContentBlock;
 use Spora\Drivers\ValueObjects\LLMResponse;
 use Spora\Drivers\ValueObjects\ToolCall;
@@ -99,17 +100,25 @@ final class ResponsesResponseParser
      */
     private function appendMessage(array $item, string &$text, array &$contentBlocks): void
     {
-        $messageText = $this->messageText($item);
-        $text .= $messageText;
+        // Split the aggregate, not each output_text part: per-part
+        // trimming would eat the space in 'Hello ' + 'world.'.
+        $split = ThinkingTagExtractor::split($this->messageText($item), $this->logger);
+        $text .= $split['text'];
 
-        if ($messageText === '') {
+        if ($split['reasoning'] !== '') {
+            // Display-only: no item id or encrypted blob, so the
+            // request builder cannot replay it and drops it.
+            $contentBlocks[] = ContentBlock::reasoning($split['reasoning'], null, null);
+        }
+
+        if ($split['text'] === '') {
             return;
         }
 
         // The history replays an assistant row from its content blocks
         // when it has any, so the text has to be a block of its own — a
         // reasoning block alone would replace it.
-        $contentBlocks[] = ContentBlock::text($messageText);
+        $contentBlocks[] = ContentBlock::text($split['text']);
     }
 
     /**

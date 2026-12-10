@@ -9,7 +9,7 @@ final readonly class LLMRequest
     /**
      * @param list<array{
      *     role: string,
-     *     content: string|list<ContentBlock>|null,
+     *     content: string|list<ContentBlock>|list<array<string, mixed>>|null,
      *     tool_calls?: array,
      *     tool_call_id?: string,
      *     name?: string
@@ -22,9 +22,11 @@ final readonly class LLMRequest
 
         /**
          * Full conversation history. Each message's `content` is either
-         * a plain string (the historical contract) or a list of
-         * {@see ContentBlock} for multi-modal messages (text + image).
-         * Drivers translate block lists to their provider's wire shape
+         * a plain string (the historical contract), a list of
+         * {@see ContentBlock} for multi-modal messages (text + image),
+         * or the serialized block arrays stored history replays
+         * (MessageHistoryBuilder). Drivers translate block lists to
+         * their provider's wire shape
          * (OpenAI `image_url`, Anthropic `image` + `source`).
          */
         public array $messages,

@@ -299,6 +299,28 @@ use Spora\Tools\ValueObjects\ToolResult;
               . 'read_notes, write_notes, write_notes_overwrite, update_agent, '
               . 'get_available_tools, create_agent, list_agents, or read_agent.',
     required: ['configure_tools'],
+    items: [
+        'type' => 'object',
+        'properties' => [
+            'tool_class' => ['type' => 'string', 'description' => 'FQCN of the tool to configure, from `get_available_tools`.'],
+            'enabled'    => ['type' => 'boolean', 'description' => 'Enable the tool; `false` removes it. Boolean, but the strings "true"/"false" and 0/1 are also accepted. Omit to leave enablement unchanged.'],
+            'settings'   => ['type' => 'object', 'description' => 'Tool setting key => value pairs; replaces each named key outright.'],
+            'operations' => [
+                'type'        => 'array',
+                'description' => 'Per-operation enablement overrides for this tool.',
+                'items'       => [
+                    'type'       => 'object',
+                    'properties' => [
+                        'name'         => ['type' => 'string', 'description' => 'Operation name as declared on the tool.'],
+                        'enabled'      => ['type' => 'boolean', 'description' => 'Enable this operation (default true). Strings "true"/"false" and 0/1 also accepted.'],
+                        'auto_approve' => ['type' => 'boolean', 'description' => 'Auto-approve calls to this operation (default false). Strings "true"/"false" and 0/1 also accepted.'],
+                    ],
+                    'required' => ['name'],
+                ],
+            ],
+        ],
+        'required' => ['tool_class'],
+    ],
 )]
 #[ToolParameter(
     name: 'agent_id',

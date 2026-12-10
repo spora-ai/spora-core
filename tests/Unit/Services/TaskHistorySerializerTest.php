@@ -89,6 +89,40 @@ it('emits the attachments field on the wire message', function (): void {
         ]);
 });
 
+it('emits content for an assistant row that carries both text and tool calls', function (): void {
+    $history = new TaskHistory([
+        'task_id'  => 1,
+        'sequence' => 2,
+        'role'     => 'assistant',
+        'content'  => 'Hallo Lena, ich prüfe das kurz.',
+        'tool_call_payload' => json_encode([
+            ['id' => 'call_1', 'type' => 'function', 'function' => ['name' => 'read_url', 'arguments' => '{}']],
+        ]),
+        'content_blocks' => [
+            ['type' => 'text', 'text' => 'Hallo Lena, ich prüfe das kurz.'],
+        ],
+    ]);
+
+    $message = TaskHistorySerializer::buildHistoryMessage($history);
+
+    expect($message['content'])->toBe('Hallo Lena, ich prüfe das kurz.')
+        ->and($message['has_tool_calls'])->toBeTrue();
+});
+
+it('emits has_tool_calls false without a tool call payload', function (): void {
+    $history = new TaskHistory([
+        'task_id'  => 1,
+        'sequence' => 3,
+        'role'     => 'assistant',
+        'content'  => 'Just text.',
+    ]);
+
+    $message = TaskHistorySerializer::buildHistoryMessage($history);
+
+    expect($message)->toHaveKey('has_tool_calls')
+        ->and($message['has_tool_calls'])->toBeFalse();
+});
+
 it('omits attachments on the wire message when the column is empty', function (): void {
     $history = new TaskHistory([
         'task_id'  => 1,

@@ -451,3 +451,102 @@ it('rejects an unknown option label', function (): void {
     expect($result->getStatusCode())->toBe(422)
         ->and($body['error']['message'])->toContain("Unknown option 'xyz'");
 });
+
+it('parks a recursively nested questions payload with flat options', function (): void {
+    $task = harnessTaskInRunningState(Spora\Tools\AskUserQuestionTool::class);
+
+    // The task-877 shape: `item` envelopes nested around the options list
+    // and around individual options. One-level unwrap counted 1 option and
+    // refused; recursive unwrap must park all 3, flat.
+    $toolCall = new Spora\Drivers\ValueObjects\ToolCall(
+        providerCallId: 'pc_ask_recursive',
+        toolName: 'ask_user_question',
+        arguments: [
+            'questions' => ['item' => ['item' => [[
+                'question' => 'Pick one',
+                'header'   => 'Pick',
+                'options'  => ['item' => ['item' => [
+                    ['label' => 'A', 'description' => 'first'],
+                    ['item' => [
+                        ['label' => 'B', 'description' => 'second'],
+                        ['item' => ['label' => 'C', 'description' => 'third']],
+                    ]],
+                ]]],
+            ]]]],
+        ],
+    );
+
+    $driverFactory = Mockery::mock(Spora\Drivers\DriverFactory::class);
+    $driverFactory->allows('makeFromAgent')->andReturn(null);
+    /** @var \Spora\Services\MercurePublisherInterface&\Mockery\MockInterface $mercure */
+    $mercure = Mockery::mock(Spora\Services\MercurePublisherInterface::class)->shouldIgnoreMissing();
+    $orch = new Spora\Agents\Orchestrator(
+        $driverFactory,
+        new Spora\Agents\OrchestratorConfig(
+            toolInstances: [new Spora\Tools\AskUserQuestionTool()],
+            mercure: $mercure,
+        ),
+    );
+
+    $agent = Agent::find($task->agent_id);
+    $disposition = $orch->toolCallExecutor->executeOrQueue($toolCall, $agent, $task);
+
+    expect($disposition)->toBe(Spora\Agents\ToolCallDisposition::AwaitingInput);
+
+    $task->refresh();
+    $state = AgentState::fromJson($task->pending_state);
+    $questions = $state->pendingQuestions[0]->questions;
+
+    expect($questions)->toHaveCount(1)
+        ->and(array_column($questions[0]->options, 'label'))->toBe(['A', 'B', 'C']);
+});
+
+it('validation and parking agree on the same recursively nested payload', function (): void {
+    $rawQuestion = [
+        'question' => 'Pick one',
+        'header'   => 'Pick',
+        'options'  => ['item' => ['item' => [
+            ['label' => 'A', 'description' => 'first'],
+            ['item' => [
+                ['label' => 'B', 'description' => 'second'],
+                ['item' => ['label' => 'C', 'description' => 'third']],
+            ]],
+        ]]],
+    ];
+
+    // What the tool validates (via PendingQuestion::fromLlmInput) and what
+    // parkQuestionBatch persists must be the same flat options — the two
+    // unwrap independently, so drift here parks questions the operator
+    // never actually saw validated.
+    $validated = Spora\Tools\PendingQuestion::fromLlmInput($rawQuestion);
+
+    $task = harnessTaskInRunningState(Spora\Tools\AskUserQuestionTool::class);
+    $toolCall = new Spora\Drivers\ValueObjects\ToolCall(
+        providerCallId: 'pc_ask_agree',
+        toolName: 'ask_user_question',
+        arguments: ['questions' => ['item' => ['item' => [$rawQuestion]]]],
+    );
+
+    $driverFactory = Mockery::mock(Spora\Drivers\DriverFactory::class);
+    $driverFactory->allows('makeFromAgent')->andReturn(null);
+    /** @var \Spora\Services\MercurePublisherInterface&\Mockery\MockInterface $mercure */
+    $mercure = Mockery::mock(Spora\Services\MercurePublisherInterface::class)->shouldIgnoreMissing();
+    $orch = new Spora\Agents\Orchestrator(
+        $driverFactory,
+        new Spora\Agents\OrchestratorConfig(
+            toolInstances: [new Spora\Tools\AskUserQuestionTool()],
+            mercure: $mercure,
+        ),
+    );
+
+    $agent = Agent::find($task->agent_id);
+    $disposition = $orch->toolCallExecutor->executeOrQueue($toolCall, $agent, $task);
+
+    expect($disposition)->toBe(Spora\Agents\ToolCallDisposition::AwaitingInput);
+
+    $task->refresh();
+    $state = AgentState::fromJson($task->pending_state);
+    $parked = $state->pendingQuestions[0]->questions[0]->options;
+
+    expect($parked)->toBe($validated->options);
+});

@@ -380,3 +380,46 @@ it('a sub_agent_continue call without task_id tells the model what to add', func
         // Nothing was approved — the call never reached an operator.
         ->and($record->result_content)->not->toContain('approved arguments');
 })->afterEach(fn() => Spora\Core\Database::resetBootState());
+
+// ---------------------------------------------------------------------------
+// ask_user_question: recursively nested envelope parks flat options
+// ---------------------------------------------------------------------------
+
+it('executor parks a recursively nested questions payload with flat options', function (): void {
+    $tool = new Spora\Tools\AskUserQuestionTool();
+    [$agentId, $task] = seedAgentAndTask([$tool]);
+    $agent = Agent::find($agentId);
+
+    $orch = makeExecutorHost([$tool]);
+    $executor = new ToolCallExecutor($orch);
+
+    // Task-877 shape: envelopes nested around the list and around elements.
+    // parkQuestionBatch re-unwraps the raw arguments independently of the
+    // tool's validation, so a one-level unwrap here would park 1 option
+    // under a header the tool validated with 3.
+    $toolCall = new DriverToolCall('call_ask_nested', 'ask_user_question', [
+        'questions' => ['item' => ['item' => [[
+            'question' => 'Pick one',
+            'header'   => 'Pick',
+            'options'  => ['item' => ['item' => [
+                ['label' => 'A', 'description' => 'first'],
+                ['item' => [
+                    ['label' => 'B', 'description' => 'second'],
+                    ['item' => ['label' => 'C', 'description' => 'third']],
+                ]],
+            ]]],
+        ]]]],
+    ]);
+
+    $disposition = $executor->executeOrQueue($toolCall, $agent, $task);
+
+    expect($disposition)->toBe(ToolCallDisposition::AwaitingInput);
+
+    $task->refresh();
+    expect($task->status)->toBe('AWAITING_INPUT');
+
+    $state = Spora\Agents\ValueObjects\AgentState::fromJson((string) $task->pending_state);
+    $options = $state->pendingQuestions[0]->questions[0]->options;
+
+    expect(array_column($options, 'label'))->toBe(['A', 'B', 'C']);
+})->afterEach(fn() => Spora\Core\Database::resetBootState());

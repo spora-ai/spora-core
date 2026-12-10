@@ -342,7 +342,13 @@ final class ToolCallExecutor
         $questions = [];
         // The provider's `{"item": …}` envelope: the tool unwrapped it to
         // validate, and the parked question has to be the validated one.
-        foreach (WrappedList::unwrapToList($arguments['questions'] ?? []) as $rawQuestion) {
+        // A non-array pass-through cannot be parked; validation already
+        // refused it on the tool path, so leave the task untouched here.
+        $rawQuestions = WrappedList::unwrapToList($arguments['questions'] ?? []);
+        if (!is_array($rawQuestions)) {
+            return;
+        }
+        foreach ($rawQuestions as $rawQuestion) {
             if (!is_array($rawQuestion)) {
                 continue;
             }

@@ -163,6 +163,23 @@ it('narrows required[] to todos on op=write, item on op=add, id+status on op=set
     expect($threeOps['required'])->toContain('op');
 });
 
+it('declares an items schema for todos on op=write and drops todos for other ops', function (): void {
+    $schema = todoTool()->getParametersSchema();
+
+    $write = Spora\Tools\Schema\OperationSchemaFilter::filter($schema, ['write'], 'op');
+    $todos = $write['properties']['todos'];
+    expect($todos['items']['required'])->toBe(['content'])
+        ->and(array_keys($todos['items']['properties']))->toContain('id', 'content', 'activeForm', 'active_form', 'status')
+        ->and($todos['items']['properties']['status']['enum'])->toBe(['pending', 'in_progress', 'completed']);
+
+    $forOp = Spora\Tools\Schema\OperationSchemaFilter::filterForOperation($schema, 'write');
+    expect($forOp['properties']['todos']['items']['required'])->toBe(['content']);
+
+    // todos is bound to op=write only, so other ops must not advertise it.
+    $read = Spora\Tools\Schema\OperationSchemaFilter::filter($schema, ['read'], 'op');
+    expect($read['properties'])->not->toHaveKey('todos');
+});
+
 it('exposes the status enum on op=set_status', function (): void {
     $schema = todoTool()->getParametersSchema();
     expect($schema['properties']['status']['enum'])->toBe(['pending', 'in_progress', 'completed']);

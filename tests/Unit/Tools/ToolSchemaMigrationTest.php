@@ -7,18 +7,33 @@ namespace Tests\Unit\Tools;
 use Mockery;
 use ReflectionClass;
 use Spora\Core\Config;
+use Spora\Services\AgentManifest;
+use Spora\Services\AgentServiceInterface;
+use Spora\Services\AgentToolSettingsServiceInterface;
 use Spora\Services\HandoverServiceInterface;
+use Spora\Services\PrincipalResolver;
+use Spora\Services\PromptTemplateServiceInterface;
+use Spora\Services\ScheduledRunServiceInterface;
 use Spora\Services\SubAgentServiceInterface;
 use Spora\Services\ToolConfigService;
+use Spora\Skills\SkillProviderRegistry;
 use Spora\Tools\AbstractTool;
+use Spora\Tools\AgentTool;
+use Spora\Tools\AskUserQuestionTool;
 use Spora\Tools\Attributes\Tool;
 use Spora\Tools\Attributes\ToolOperation;
 use Spora\Tools\CalculatorTool;
 use Spora\Tools\HttpTimeoutResolver;
+use Spora\Tools\MediaTool;
+use Spora\Tools\PendingQuestion;
+use Spora\Tools\PendingQuestionBatch;
 use Spora\Tools\PrincipalInfoTool;
 use Spora\Tools\ReadUrlTool;
+use Spora\Tools\ScheduleTool;
+use Spora\Tools\SkillTool;
 use Spora\Tools\SubAgentTool;
 use Spora\Tools\TimeTool;
+use Spora\Tools\TodoTool;
 use Spora\Tools\ToolInterface;
 use stdClass;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -47,6 +62,7 @@ function instantiateAllTools(): array
 {
     $httpClient    = Mockery::mock(HttpClientInterface::class);
     $configService = Mockery::mock(ToolConfigService::class);
+    $toolSettings  = Mockery::mock(AgentToolSettingsServiceInterface::class);
 
     return [
         CalculatorTool::class       => new CalculatorTool(),
@@ -58,6 +74,26 @@ function instantiateAllTools(): array
             Mockery::mock(SubAgentServiceInterface::class),
             $configService,
         ),
+        AgentTool::class            => new AgentTool(
+            Mockery::mock(AgentServiceInterface::class),
+            $toolSettings,
+            new AgentManifest($toolSettings, null),
+        ),
+        SkillTool::class            => new SkillTool(
+            new SkillProviderRegistry([]),
+            $configService,
+            new PrincipalResolver(),
+        ),
+        // MediaTool's collaborators are final and cannot be mocked, and the
+        // invariants only read attributes via reflection, so an instance
+        // without constructor wiring is enough.
+        MediaTool::class            => (new ReflectionClass(MediaTool::class))->newInstanceWithoutConstructor(),
+        ScheduleTool::class         => new ScheduleTool(
+            Mockery::mock(ScheduledRunServiceInterface::class),
+            Mockery::mock(PromptTemplateServiceInterface::class),
+        ),
+        TodoTool::class             => new TodoTool(),
+        AskUserQuestionTool::class  => new AskUserQuestionTool(),
     ];
 }
 
@@ -189,4 +225,43 @@ it('required[] only references declared property names', function (): void {
             );
         }
     }
+});
+
+it('every array-typed tool parameter declares an items schema', function (): void {
+    $checked = 0;
+    foreach (instantiateAllTools() as $cls => $instance) {
+        $schema = $instance->getParametersSchema();
+        $properties = $schema['properties'] instanceof stdClass ? [] : $schema['properties'];
+        foreach ($properties as $name => $prop) {
+            if (($prop['type'] ?? null) !== 'array') {
+                continue;
+            }
+            $checked++;
+            expect(array_key_exists('items', $prop))->toBeTrue("{$cls}.properties.{$name} is array-typed but declares no items schema.");
+        }
+    }
+    // Without this, an empty tool list or a param-type rename would let the
+    // guard above pass having checked nothing.
+    expect($checked)->toBeGreaterThan(0);
+});
+
+it("every items schema's numeric limits match the tool's own constants", function (): void {
+    $tools = instantiateAllTools();
+    $schema = $tools[AskUserQuestionTool::class]->getParametersSchema();
+    $questions = $schema['properties']['questions'];
+    $itemProps = $questions['items']['properties'];
+
+    $checked = 0;
+    expect($questions['minItems'])->toBe(PendingQuestionBatch::QUESTIONS_MIN);
+    $checked++;
+    expect($questions['maxItems'])->toBe(PendingQuestionBatch::QUESTIONS_MAX);
+    $checked++;
+    expect($itemProps['header']['maxLength'])->toBe(PendingQuestion::HEADER_MAX);
+    $checked++;
+    expect($itemProps['options']['minItems'])->toBe(PendingQuestion::OPTIONS_MIN);
+    $checked++;
+    expect($itemProps['options']['maxItems'])->toBe(PendingQuestion::OPTIONS_MAX);
+    $checked++;
+
+    expect($checked)->toBeGreaterThan(0);
 });
