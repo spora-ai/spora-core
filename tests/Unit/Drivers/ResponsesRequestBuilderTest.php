@@ -343,6 +343,49 @@ test('a plain string content follows the role too', function (): void {
     expect($body['input'][1]['content'])->toBe([['type' => 'output_text', 'text' => "Who's there?"]]);
 });
 
+test('ask_user_question, todo and agent stay non-strict with their items schemas', function (): void {
+    // Pin the pre-items strict values: none of the three schemas closes its
+    // objects (no additionalProperties: false), and the new limit keywords
+    // sit outside STRICT_KEYWORDS, so strict must stay false rather than
+    // flipping provider behaviour now that `items` is present.
+    $ask = Spora\Tools\Schema\OperationSchemaFilter::filter(
+        (new Spora\Tools\AskUserQuestionTool())->getParametersSchema(),
+        ['ask'],
+        'action',
+    );
+    $todo = Spora\Tools\Schema\OperationSchemaFilter::filter(
+        (new Spora\Tools\TodoTool())->getParametersSchema(),
+        ['write'],
+        'op',
+    );
+    $toolSettings = Mockery::mock(Spora\Services\AgentToolSettingsServiceInterface::class);
+    $agent = Spora\Tools\Schema\OperationSchemaFilter::filter(
+        (new Spora\Tools\AgentTool(
+            Mockery::mock(Spora\Services\AgentServiceInterface::class),
+            $toolSettings,
+            new Spora\Services\AgentManifest($toolSettings, null),
+        ))->getParametersSchema(),
+        ['configure_tools'],
+        'action',
+    );
+
+    $body = responsesBuilder()->buildBody(responsesRequest(tools: [
+        ['type' => 'function', 'function' => ['name' => 'ask_user_question', 'description' => 'Ask.', 'parameters' => $ask]],
+        ['type' => 'function', 'function' => ['name' => 'todo', 'description' => 'Todo.', 'parameters' => $todo]],
+        ['type' => 'function', 'function' => ['name' => 'agent', 'description' => 'Agent.', 'parameters' => $agent]],
+    ]));
+
+    $strictByName = [];
+    foreach ($body['tools'] as $tool) {
+        $strictByName[$tool['name']] = $tool['strict'];
+    }
+    expect($strictByName)->toBe([
+        'ask_user_question' => false,
+        'todo'              => false,
+        'agent'             => false,
+    ]);
+});
+
 test('an assistant row carries no image part', function (): void {
     // The assistant role takes `output_text` and `refusal` — there is no
     // `input_image` there.

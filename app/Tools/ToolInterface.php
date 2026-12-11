@@ -74,7 +74,7 @@ interface ToolInterface
      *
      * @return array{
      *   type: "object",
-     *   properties: array<string, array{type: string, description: string}>|stdClass,
+     *   properties: array<string, array<string, mixed>>|stdClass,
      *   required: list<string>
      * }
      */

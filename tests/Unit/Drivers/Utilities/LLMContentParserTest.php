@@ -43,6 +43,33 @@ test('parse returns the empty shape for an empty block array', function (): void
     expect($result)->toBe(['contentBlocks' => [], 'textContent' => '']);
 });
 
+test('parse returns the empty shape for a whitespace-only string', function (): void {
+    $result = LLMContentParser::parse('   ');
+
+    expect($result)->toBe(['contentBlocks' => [], 'textContent' => '']);
+});
+
+test('parse drops whitespace-only text blocks and keeps surrounding content', function (): void {
+    $result = LLMContentParser::parse([
+        ['type' => 'text', 'text' => 'First.'],
+        ['type' => 'text', 'text' => '   '],
+        ['type' => 'text', 'text' => 'Second.'],
+    ]);
+
+    expect($result['textContent'])->toBe('First.Second.')
+        ->and($result['contentBlocks'])->toHaveCount(2);
+});
+
+test('parse preserves tag-free bytes of a non-blank text block', function (): void {
+    $result = LLMContentParser::parse([
+        ['type' => 'text', 'text' => '  indented  '],
+    ]);
+
+    expect($result['textContent'])->toBe('  indented  ')
+        ->and($result['contentBlocks'])->toHaveCount(1)
+        ->and($result['contentBlocks'][0]->text)->toBe('  indented  ');
+});
+
 test('parse returns the input string as textContent for a plain string with no thinking tags', function (): void {
     $result = LLMContentParser::parse('Just a normal answer.');
 
@@ -212,6 +239,15 @@ test('TextBlockParser falls back to empty content when the text key is missing',
         ->and($parsed->contentBlock)->toBeNull();
 });
 
+test('TextBlockParser returns no block for whitespace-only text', function (): void {
+    $parser = new TextBlockParser();
+
+    $parsed = $parser->parse(['type' => 'text', 'text' => '   ']);
+
+    expect($parsed->textContent)->toBe('')
+        ->and($parsed->contentBlock)->toBeNull();
+});
+
 test('TextBlockParser strips embedded thinking tags from its text payload', function (): void {
     $parser = new TextBlockParser();
 
@@ -224,6 +260,21 @@ test('TextBlockParser strips embedded thinking tags from its text payload', func
         ->and($parsed->contentBlock)->not->toBeNull()
         ->and($parsed->contentBlock->type)->toBe(ContentBlock::TYPE_TEXT)
         ->and($parsed->contentBlock->text)->toBe('visible answer');
+});
+
+test('TextBlockParser passes already-split text through without a second extraction', function (): void {
+    $parser = new TextBlockParser();
+
+    $parsed = $parser->parse([
+        'type'         => 'text',
+        'text'         => 'visible</mm:think>tail',
+        'alreadySplit' => true,
+    ]);
+
+    expect($parsed->textContent)->toBe('visible</mm:think>tail')
+        ->and($parsed->contentBlock)->not->toBeNull()
+        ->and($parsed->contentBlock->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($parsed->contentBlock->text)->toBe('visible</mm:think>tail');
 });
 
 test('TextBlockParser returns the cleaned text when the embedded thinking block is empty', function (): void {

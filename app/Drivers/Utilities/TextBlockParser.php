@@ -12,16 +12,27 @@ use Spora\Drivers\ValueObjects\ContentBlock;
  * OpenAI driver reads the raw content via {@see ThinkingTagExtractor::split()}
  * and surfaces the reasoning as a separate `thinking` block; Anthropic
  * uses provider-signed `thinking` blocks instead.
+ *
+ * A block carrying `alreadySplit => true` was produced by that split —
+ * its text may legitimately retain a stray closing marker the extractor
+ * deliberately kept, and a second extraction would discard the text
+ * before it as orphan reasoning. Such blocks pass through verbatim.
  */
 final class TextBlockParser implements ContentBlockParser
 {
     public function parse(array $block): ParsedContentBlock
     {
-        $text = ThinkingTagExtractor::strip((string) ($block['text'] ?? ''));
+        $text = ($block['alreadySplit'] ?? false) === true
+            ? (string) ($block['text'] ?? '')
+            : ThinkingTagExtractor::strip((string) ($block['text'] ?? ''));
+
+        // Tag-free payloads keep their exact bytes (D10), so a
+        // whitespace-only payload arrives verbatim; it is not a block.
+        $isBlank = trim($text) === '';
 
         return new ParsedContentBlock(
-            textContent: $text,
-            contentBlock: $text !== '' ? ContentBlock::text($text) : null,
+            textContent: $isBlank ? '' : $text,
+            contentBlock: $isBlank ? null : ContentBlock::text($text),
         );
     }
 }

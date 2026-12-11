@@ -1887,6 +1887,25 @@ test('AgentTool schema narrows action-required params per operation', function (
         ->and($updateOnly['required'])->not->toContain('payload');
 });
 
+test('AgentTool schema declares a tools items schema for configure_tools only', function (): void {
+    $schema = ToolParameterSchemaBuilder::build(AgentTool::class);
+    $filtered = OperationSchemaFilter::filter($schema, ['configure_tools'], 'action');
+
+    $tools = $filtered['properties']['tools'];
+    expect($tools['items']['required'])->toBe(['tool_class'])
+        ->and(array_keys($tools['items']['properties']))->toContain('tool_class', 'enabled', 'settings', 'operations')
+        ->and($tools['items']['properties']['enabled']['description'])->toContain('"true"')
+        ->and($tools['items']['properties']['operations']['items']['required'])->toBe(['name'])
+        ->and(array_keys($tools['items']['properties']['operations']['items']['properties']))->toContain('name', 'enabled', 'auto_approve');
+
+    $forOp = OperationSchemaFilter::filterForOperation($schema, 'configure_tools');
+    expect($forOp['properties']['tools']['items']['required'])->toBe(['tool_class']);
+
+    // tools is bound to configure_tools only, so other ops must not advertise it.
+    $other = OperationSchemaFilter::filter($schema, ['read_agent'], 'action');
+    expect($other['properties'])->not->toHaveKey('tools');
+});
+
 test('update_agent silently drops unknown keys (confirmed via read_agent_configuration)', function (): void {
     // Two-part pin: (1) the AgentTool layer forwards `notes` stripping
     // (`unset($patch['notes'])` in writeConfiguration), and (2) the

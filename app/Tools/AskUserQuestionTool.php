@@ -65,9 +65,69 @@ use Spora\Tools\ValueObjects\ToolResult;
     type: 'array',
     description: 'The questions to ask. 1-4 entries; each entry has `question`, `header`, and `options`.',
     required: true,
+    items: [
+        'type' => 'object',
+        'properties' => [
+            'question' => ['type' => 'string', 'description' => 'The question, phrased as a question.'],
+            'header'   => ['type' => 'string', 'description' => 'Short chip label.', 'maxLength' => PendingQuestion::HEADER_MAX],
+            'options'  => [
+                'type'        => 'array',
+                'description' => 'Mutually exclusive options unless `multiple` is true.',
+                'minItems'    => PendingQuestion::OPTIONS_MIN,
+                'maxItems'    => PendingQuestion::OPTIONS_MAX,
+                'items'       => [
+                    'type'       => 'object',
+                    'properties' => [
+                        'label'       => ['type' => 'string', 'description' => '1-5 words.'],
+                        'description' => ['type' => 'string', 'description' => 'One line.'],
+                    ],
+                    'required' => ['label'],
+                ],
+            ],
+            'multiple'      => ['type' => 'boolean', 'description' => 'Operator may pick more than one. Default false.'],
+            'allowFreeText' => ['type' => 'boolean', 'description' => 'Operator may type a custom answer. Default true.'],
+        ],
+        'required' => ['question', 'header', 'options'],
+    ],
 )]
 final class AskUserQuestionTool extends AbstractTool
 {
+    /**
+     * `#[ToolParameter]` has no minItems/maxItems slot, so the question-count
+     * limits are injected onto the `questions` node after the attribute-driven
+     * build — from the same constants validation enforces, so they cannot drift.
+     *
+     * @return array<string, mixed>
+     */
+    public function getParametersSchema(): array
+    {
+        return $this->withQuestionLimits(parent::getParametersSchema());
+    }
+
+    /**
+     * @param  array<string, list<int|string>> $enumSourceValues
+     * @param  array<string, list<string>>     $enumSourceLabels
+     * @return array<string, mixed>
+     */
+    public function getLlmParametersSchema(array $enumSourceValues = [], array $enumSourceLabels = []): array
+    {
+        return $this->withQuestionLimits(parent::getLlmParametersSchema($enumSourceValues, $enumSourceLabels));
+    }
+
+    /**
+     * @param  array<string, mixed> $schema
+     * @return array<string, mixed>
+     */
+    private function withQuestionLimits(array $schema): array
+    {
+        if (isset($schema['properties']['questions']) && is_array($schema['properties']['questions'])) {
+            $schema['properties']['questions']['minItems'] = PendingQuestionBatch::QUESTIONS_MIN;
+            $schema['properties']['questions']['maxItems'] = PendingQuestionBatch::QUESTIONS_MAX;
+        }
+
+        return $schema;
+    }
+
     public function execute(
         array $arguments,
         int $agentId,

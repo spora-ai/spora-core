@@ -23,6 +23,7 @@ use Spora\Models\ToolCall as ToolCallModel;
 use Spora\Services\MercurePublisherInterface;
 use Spora\Services\NotificationService;
 use Spora\Services\PrincipalResolver;
+use Spora\Services\ScrubDataUrls;
 use Spora\Services\SubAgentServiceInterface;
 use Spora\Services\Text\Utf8Sanitizer;
 use Spora\Services\ToolCallSerializer;
@@ -357,10 +358,18 @@ final class TickPhaseRunner
 
     private function recordAssistantToolCallBatch(Task $task, LLMResponse $response): void
     {
+        // HistoryRowWriter does not scrub `content`, so scrub here — raw
+        // would persist invalid UTF-8 and inline data: URLs. Blank
+        // normalises to null so tool-only turns stay tool-only.
+        $content = $response->content;
+        $content = ($content === null || trim($content) === '')
+            ? null
+            : ScrubDataUrls::scrub(Utf8Sanitizer::scrubString($content));
+
         $this->orchestrator->appendHistory(
             taskId: $task->id,
             role: 'assistant',
-            content: null,
+            content: $content,
             context: new HistoryMessageContext(
                 toolCallPayload: json_encode(
                     array_map(static fn(DriverToolCall $tc) => [

@@ -171,10 +171,10 @@ test('parse skips non-array blocks mixed into a block array', function (): void 
 
     $response = LLMContentParser::parse($raw);
 
-    // Each text block is trimmed individually; the leading space on
-    // " World." is dropped, so the two blocks concatenate to
-    // "Hello.World." (no space).
-    expect($response['textContent'])->toBe('Hello.World.')
+    // Tag-free text blocks pass through byte-identical, so the leading
+    // space on " World." survives and the blocks concatenate with the
+    // space the provider sent.
+    expect($response['textContent'])->toBe('Hello. World.')
         ->and($response['contentBlocks'])->toHaveCount(2);
 });
 

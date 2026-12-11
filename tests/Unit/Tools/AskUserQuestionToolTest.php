@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use Spora\Tools\AskUserQuestionTool;
 use Spora\Tools\PendingQuestion;
+use Spora\Tools\PendingQuestionBatch;
+use Spora\Tools\Schema\OperationSchemaFilter;
 
 function askUserQuestionTool(): AskUserQuestionTool
 {
@@ -100,6 +102,56 @@ it('rejects an option with empty label', function (): void {
         ->and($result->content)->toContain('empty label');
 });
 
+it('refuses the whole options list when one option is nested past the envelope depth cap', function (): void {
+    $option = ['label' => 'C'];
+    for ($i = 0; $i < 17; $i++) {
+        $option = ['item' => $option];
+    }
+
+    $result = askUserQuestionTool()->execute([
+        'questions' => [
+            [
+                'question' => 'q',
+                'header'   => 'h',
+                'options'  => [['label' => 'A'], ['label' => 'B'], $option],
+            ],
+        ],
+    ], 1, 1);
+    expect($result->success)->toBeFalse()
+        ->and($result->content)->toContain("'options' list");
+});
+
+it('accepts options nested exactly at the envelope depth cap', function (): void {
+    $taskId = createAskTestTask();
+    $option = ['label' => 'A'];
+    for ($i = 0; $i < 16; $i++) {
+        $option = ['item' => $option];
+    }
+
+    $elementShaped = askUserQuestionTool()->execute([
+        'questions' => [[
+            'question' => 'q',
+            'header'   => 'h',
+            'options'  => [$option, ['label' => 'B']],
+        ]],
+    ], 1, $taskId);
+    expect($elementShaped->success)->toBeTrue();
+
+    $rootShaped = [['label' => 'A'], ['label' => 'B']];
+    for ($i = 0; $i < 16; $i++) {
+        $rootShaped = ['item' => $rootShaped];
+    }
+
+    $rootResult = askUserQuestionTool()->execute([
+        'questions' => [[
+            'question' => 'q',
+            'header'   => 'h',
+            'options'  => $rootShaped,
+        ]],
+    ], 1, $taskId);
+    expect($rootResult->success)->toBeTrue();
+});
+
 it('rejects when running without a task id', function (): void {
     $result = askUserQuestionTool()->execute([
         'questions' => [validQuestion('h', 'q')],
@@ -145,6 +197,27 @@ it('emits a single-operation schema with the ask op', function (): void {
     $schema = askUserQuestionTool()->getParametersSchema();
     expect($schema['type'])->toBe('object')
         ->and($schema['properties'])->toHaveKey('questions');
+});
+
+it('declares an items schema for questions after filtering to the ask op', function (): void {
+    // Single op + required: true (bool), so filter() is a no-op and the
+    // items schema must survive it unchanged.
+    $schema = askUserQuestionTool()->getParametersSchema();
+    $filtered = OperationSchemaFilter::filter($schema, ['ask'], 'action');
+
+    $questions = $filtered['properties']['questions'];
+    expect($questions['minItems'])->toBe(PendingQuestionBatch::QUESTIONS_MIN)
+        ->and($questions['maxItems'])->toBe(PendingQuestionBatch::QUESTIONS_MAX)
+        ->and($questions['items']['required'])->toBe(['question', 'header', 'options'])
+        ->and(array_keys($questions['items']['properties']))->toContain('question', 'header', 'options', 'multiple', 'allowFreeText')
+        ->and($questions['items']['properties']['header']['maxLength'])->toBe(PendingQuestion::HEADER_MAX)
+        ->and($questions['items']['properties']['options']['minItems'])->toBe(PendingQuestion::OPTIONS_MIN)
+        ->and($questions['items']['properties']['options']['maxItems'])->toBe(PendingQuestion::OPTIONS_MAX)
+        ->and($questions['items']['properties']['options']['items']['required'])->toBe(['label'])
+        ->and(array_keys($questions['items']['properties']['options']['items']['properties']))->toContain('label', 'description');
+
+    $forOp = OperationSchemaFilter::filterForOperation($schema, 'ask');
+    expect($forOp['properties']['questions']['items']['required'])->toBe(['question', 'header', 'options']);
 });
 
 it('ships the ask op enabled and approval-free', function (): void {

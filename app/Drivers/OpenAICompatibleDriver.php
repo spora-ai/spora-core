@@ -233,14 +233,16 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
     {
         $choice = $data['choices'][0] ?? [];
         $message = $choice['message'] ?? [];
-        $blocks = $this->resolveMessageBlocks($message);
-        $parsedContent = LLMContentParser::parse($blocks);
+        $resolved = $this->resolveMessageBlocks($message);
+        $parsedContent = LLMContentParser::parse($resolved['blocks']);
 
-        if (($choice['finish_reason'] ?? '') === 'tool_calls') {
+        $finishReason = is_string($choice['finish_reason'] ?? null) ? $choice['finish_reason'] : null;
+        if ($finishReason === 'tool_calls') {
             return $this->buildToolCallsResponse($data, $message, $parsedContent);
         }
 
         $usage = $this->buildUsage(is_array($data['usage'] ?? null) ? $data['usage'] : null);
+        $parsedContent = $this->promoteOrphanedReasoning($parsedContent, $finishReason, $usage, $resolved['promotable']);
         return $this->buildTextResponse($data, $parsedContent, $usage);
     }
 
@@ -258,8 +260,13 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
      * of forwarding them, so a mid-task driver switch cannot break
      * Anthropic chain continuity.
      *
+     * Text the split produced is flagged `alreadySplit` so the parser
+     * does not extract it a second time. `promotable` is false when the
+     * structured field held incomplete tagged reasoning, which must
+     * stay reasoning even on an empty-content turn.
+     *
      * @param  array<string, mixed> $message
-     * @return list<array<string, mixed>>
+     * @return array{blocks: list<array<string, mixed>>, promotable: bool}
      */
     private function resolveMessageBlocks(array $message): array
     {
@@ -268,14 +275,43 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
         $rawContent = $message['content'] ?? null;
         $cleanedText = '';
         $inlineReasoning = '';
+        $arrayReasoningParts = [];
+        $arrayBlocks = [];
         if (is_string($rawContent)) {
-            $split = ThinkingTagExtractor::split($rawContent);
+            $split = ThinkingTagExtractor::split($rawContent, $this->logger);
             $cleanedText = $split['text'];
             $inlineReasoning = $split['reasoning'];
+        } elseif (is_array($rawContent)) {
+            // Text parts are split here so inline reasoning surfaces as a
+            // thinking block instead of being stripped and discarded by
+            // TextBlockParser; non-text parts pass through untouched.
+            foreach ($rawContent as $part) {
+                if (!is_array($part)) {
+                    continue;
+                }
+                if (($part['type'] ?? null) === 'text' && is_string($part['text'] ?? null)) {
+                    $split = ThinkingTagExtractor::split($part['text'], $this->logger);
+                    if ($split['reasoning'] !== '') {
+                        $arrayReasoningParts[] = $split['reasoning'];
+                    }
+                    $part['text'] = $split['text'];
+                    $part['alreadySplit'] = true;
+                }
+                $arrayBlocks[] = $part;
+            }
+        }
+
+        // The text side of the structured field (the tail after a closing
+        // reasoning marker inside reasoning_content) is answer text — keep
+        // it visible rather than discarding it inside the thinking block.
+        if ($structured['text'] !== '') {
+            $cleanedText = $cleanedText === ''
+                ? $structured['text']
+                : $cleanedText . "\n\n" . $structured['text'];
         }
 
         $reasoningParts = array_filter(
-            [$structured, $inlineReasoning],
+            [$structured['reasoning'], $inlineReasoning, ...$arrayReasoningParts],
             static fn(string $part): bool => $part !== '',
         );
         $totalReasoning = implode("\n\n", $reasoningParts);
@@ -284,41 +320,232 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
         if ($totalReasoning !== '') {
             $blocks[] = ['type' => 'thinking', 'thinking' => $totalReasoning, 'signature' => ''];
         }
-        if (is_string($rawContent)) {
-            if ($cleanedText !== '') {
-                $blocks[] = ['type' => 'text', 'text' => $cleanedText];
-            }
-        } elseif (is_array($rawContent)) {
-            foreach ($rawContent as $part) {
-                if (is_array($part)) {
-                    $blocks[] = $part;
-                }
-            }
+        if ($cleanedText !== '') {
+            $blocks[] = ['type' => 'text', 'text' => $cleanedText, 'alreadySplit' => true];
+        }
+        foreach ($arrayBlocks as $part) {
+            $blocks[] = $part;
         }
 
-        return $blocks;
+        return ['blocks' => $blocks, 'promotable' => $structured['promotable']];
     }
 
     /**
      * First non-empty `reasoning_content` / `reasoning` value on the
-     * message (structured field wins). Empty string is treated as
-     * "absent" so a `reasoning_content: ""` payload doesn't surface
-     * an empty reasoning block.
+     * message (structured field wins), split so a closing reasoning
+     * marker left inside the field keeps its tail as text. Empty string
+     * is treated as "absent" so a `reasoning_content: ""` payload
+     * doesn't surface an empty reasoning block.
      *
      * @param  array<string, mixed> $message
+     * @return array{text: string, reasoning: string, promotable: bool}
      */
-    private function extractStructuredReasoning(array $message): string
+    private function extractStructuredReasoning(array $message): array
     {
         foreach (['reasoning_content', 'reasoning'] as $key) {
             $value = $message[$key] ?? null;
-            if (is_string($value)) {
-                $trimmed = trim($value);
-                if ($trimmed !== '') {
-                    return $trimmed;
+            if (!is_string($value)) {
+                continue;
+            }
+            $trimmed = trim($value);
+            if ($trimmed === '') {
+                continue;
+            }
+            $split = ThinkingTagExtractor::split($trimmed, $this->logger);
+            // split() reports no reasoning both for untagged text (whose
+            // whole value is reasoning) and for tagged shapes whose tail
+            // is answer text. An unclosed/mismatched tag leaves the marker
+            // in the split text; the fallback below splits it explicitly.
+            if ($split['reasoning'] === '' && $this->containsReasoningTag($split['text'])) {
+                return $this->splitUnclosedOrMismatchedReasoning($split['text']);
+            }
+            if ($split['reasoning'] === '' && !$this->containsReasoningTag($trimmed)) {
+                return ['text' => '', 'reasoning' => $trimmed, 'promotable' => true];
+            }
+            // A balanced pair upstream leaves any trailing unclosed
+            // opening in the split text. Segment from that opening so
+            // its region merges into reasoning instead of leaking as
+            // visible text; closing-only residual stays verbatim.
+            $openPattern = '/<\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i';
+            if (preg_match($openPattern, $split['text'], $openMatch, PREG_OFFSET_CAPTURE) === 1) {
+                $openOffset = (int) $openMatch[0][1];
+                $prefix = trim(substr($split['text'], 0, $openOffset));
+                $residual = $this->splitUnclosedOrMismatchedReasoning(substr($split['text'], $openOffset));
+
+                return [
+                    'text' => implode("\n\n", array_filter(
+                        [$prefix, $residual['text']],
+                        static fn(string $part): bool => $part !== '',
+                    )),
+                    'reasoning' => implode("\n\n", array_filter(
+                        [$split['reasoning'], $residual['reasoning']],
+                        static fn(string $part): bool => $part !== '',
+                    )),
+                    'promotable' => $residual['promotable'],
+                ];
+            }
+            return ['text' => $split['text'], 'reasoning' => $split['reasoning'], 'promotable' => true];
+        }
+        return ['text' => '', 'reasoning' => '', 'promotable' => true];
+    }
+
+    private function containsReasoningTag(string $value): bool
+    {
+        return preg_match('/<\s*\/?\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i', $value) === 1;
+    }
+
+    /**
+     * Fallback for an unclosed or mismatched tag pair that
+     * {@see ThinkingTagExtractor::split()} left in the text. Regions are
+     * segmented iteratively, each ending at its first closing marker
+     * (any recognised name, so a mismatched close still ends the
+     * region); text between regions stays text. A region with no
+     * closing marker runs to the end of the value.
+     *
+     * An unclosed region makes the result non-promotable, even when its
+     * stripped body is empty — the provider marked the text as
+     * reasoning by leaving its tag open.
+     *
+     * @return array{text: string, reasoning: string, promotable: bool}
+     */
+    private function splitUnclosedOrMismatchedReasoning(string $value): array
+    {
+        $closePattern = '/<\s*\/\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\s*>/i';
+        $openPattern = '/<\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i';
+
+        $textParts = [];
+        $reasoningParts = [];
+        $sawRegion = false;
+        $sawUnclosedRegion = false;
+        $rest = $value;
+
+        while (true) {
+            if (preg_match($openPattern, $rest, $openMatch, PREG_OFFSET_CAPTURE) !== 1) {
+                if (!$sawRegion && preg_match($closePattern, $rest) !== 1) {
+                    return ['text' => '', 'reasoning' => trim($rest), 'promotable' => true];
                 }
+                $remainder = trim($rest);
+                if ($remainder !== '') {
+                    $textParts[] = $remainder;
+                }
+                break;
+            }
+
+            $openOffset = (int) $openMatch[0][1];
+            $prefix = trim(substr($rest, 0, $openOffset));
+            if ($prefix !== '') {
+                $textParts[] = $prefix;
+            }
+            $afterOpen = substr($rest, $openOffset + strlen((string) $openMatch[0][0]));
+
+            if (preg_match($closePattern, $afterOpen, $closeMatch, PREG_OFFSET_CAPTURE) !== 1) {
+                $sawUnclosedRegion = true;
+                $reasoning = trim($this->stripReasoningMarkers($afterOpen));
+                if ($reasoning !== '') {
+                    $reasoningParts[] = $reasoning;
+                }
+                break;
+            }
+
+            $sawRegion = true;
+            $closeOffset = (int) $closeMatch[0][1];
+            $reasoning = trim($this->stripReasoningMarkers(substr($afterOpen, 0, $closeOffset)));
+            if ($reasoning !== '') {
+                $reasoningParts[] = $reasoning;
+            }
+            $rest = substr($afterOpen, $closeOffset + strlen((string) $closeMatch[0][0]));
+        }
+
+        return [
+            'text' => implode("\n\n", $textParts),
+            'reasoning' => implode("\n\n", $reasoningParts),
+            'promotable' => !$sawUnclosedRegion,
+        ];
+    }
+
+    private function stripReasoningMarkers(string $value): string
+    {
+        return preg_replace('/<\s*\/?\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i', '', $value) ?? $value;
+    }
+
+    /**
+     * MiniMax can return the whole turn in `reasoning_content` with an
+     * empty `content` when its reasoning split misfires; the answer then
+     * exists only inside thinking blocks and the chat renders nothing.
+     * Nothing in the payload distinguishes that from a turn where the
+     * model genuinely said nothing, so the reasoning is promoted and the
+     * ambiguity logged. Text path only: never on tool-call or truncated
+     * (`length`) turns. Thinking blocks are dropped on promotion because
+     * the outbound Chat Completions shape flattens them to text parts,
+     * which would replay the promoted text twice. Incomplete tagged
+     * reasoning (`$promotable === false`) is never promoted: the open
+     * tag marks it as reasoning the provider did not finish.
+     *
+     * @param  array{contentBlocks: list<ContentBlock>, textContent: string} $parsedContent
+     * @return array{contentBlocks: list<ContentBlock>, textContent: string}
+     */
+    private function promoteOrphanedReasoning(array $parsedContent, ?string $finishReason, Usage $usage, bool $promotable): array
+    {
+        if ($finishReason === 'tool_calls' || trim($parsedContent['textContent']) !== '') {
+            return $parsedContent;
+        }
+
+        $thinkingTexts = [];
+        foreach ($parsedContent['contentBlocks'] as $block) {
+            if ($block->type === ContentBlock::TYPE_THINKING && trim((string) $block->text) !== '') {
+                $thinkingTexts[] = (string) $block->text;
             }
         }
-        return '';
+        if ($thinkingTexts === []) {
+            return $parsedContent;
+        }
+
+        if (!$promotable) {
+            $this->logger?->debug('Not promoting incomplete tagged reasoning on an empty-content turn.', [
+                'model' => $this->model,
+            ]);
+            return $parsedContent;
+        }
+
+        if ($finishReason === 'length') {
+            $this->logger?->debug('Not promoting orphaned reasoning on a truncated turn.', [
+                'model' => $this->model,
+            ]);
+            return $parsedContent;
+        }
+
+        $promoted = implode("\n\n", $thinkingTexts);
+
+        $blocks = [];
+        $inserted = false;
+        foreach ($parsedContent['contentBlocks'] as $block) {
+            if ($block->type === ContentBlock::TYPE_THINKING) {
+                if (!$inserted) {
+                    $blocks[] = ContentBlock::text($promoted);
+                    $inserted = true;
+                }
+                continue;
+            }
+            // Whitespace-only text counted as empty at the gate; keeping
+            // it would replay a blank part beside the promoted text.
+            if ($block->type === ContentBlock::TYPE_TEXT && trim((string) $block->text) === '') {
+                continue;
+            }
+            $blocks[] = $block;
+        }
+
+        $parsedContent['contentBlocks'] = $blocks;
+        $parsedContent['textContent'] = trim($parsedContent['textContent']) === ''
+            ? $promoted
+            : $parsedContent['textContent'] . "\n\n" . $promoted;
+
+        $this->logger?->warning('Promoted orphaned reasoning to visible text because the provider returned empty content.', [
+            'model'              => $this->model,
+            'completion_tokens'  => $usage->outputTokens,
+            'reasoning_tokens'   => $usage->reasoningTokens,
+        ]);
+
+        return $parsedContent;
     }
 
     /**
@@ -347,16 +574,21 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
     {
         $toolCalls = [];
         foreach (($message['tool_calls'] ?? []) as $toolCall) {
+            $function = is_array($toolCall['function'] ?? null) ? $toolCall['function'] : [];
             $toolCalls[] = new ToolCall(
                 providerCallId: (string) ($toolCall['id'] ?? ''),
-                toolName: (string) ($toolCall['function']['name'] ?? ''),
-                arguments: $this->parseToolArguments($toolCall['function']['arguments'] ?? '{}'),
+                toolName: (string) ($function['name'] ?? ''),
+                // array_key_exists lets an explicit null reach the parser's
+                // debug path; ?? '{}' would swallow it as a missing key.
+                arguments: $this->parseToolArguments(
+                    array_key_exists('arguments', $function) ? $function['arguments'] : '{}',
+                ),
             );
         }
         $usage = $this->buildUsage(is_array($data['usage'] ?? null) ? $data['usage'] : null);
 
         return new LLMResponse(
-            content: $parsedContent['textContent'] !== '' ? $parsedContent['textContent'] : null,
+            content: trim($parsedContent['textContent']) !== '' ? $parsedContent['textContent'] : null,
             toolCalls: $toolCalls,
             inputTokens: $usage->inputTokens,
             outputTokens: $usage->outputTokens,
@@ -371,10 +603,63 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
      */
     private function parseToolArguments(mixed $rawArguments): array
     {
-        if (is_string($rawArguments)) {
-            return json_decode($rawArguments, true) ?? [];
+        if (!is_string($rawArguments)) {
+            if ($rawArguments === null) {
+                $this->logger?->debug('LLM tool-call arguments were null; treating as no arguments.');
+                return [];
+            }
+            if ($rawArguments === []) {
+                return [];
+            }
+            if (is_array($rawArguments) && !array_is_list($rawArguments)) {
+                return $rawArguments;
+            }
+            // A scalar or list would otherwise be cast into a bogus
+            // argument map ((array) 5 === [0 => 5]) and reach the tool
+            // as nonsense instead of this diagnosable empty call.
+            $this->logger?->warning('LLM tool-call arguments were not a JSON object.', [
+                'type' => get_debug_type($rawArguments),
+            ]);
+            return [];
         }
-        return (array) $rawArguments;
+
+        if (trim($rawArguments) === '') {
+            $this->logger?->debug('LLM tool-call arguments were empty; treating as no arguments.');
+            return [];
+        }
+
+        $decoded = json_decode($rawArguments, true);
+
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            // Truncated or malformed JSON otherwise reaches the tool as a
+            // silent [] and surfaces only as "required argument missing".
+            $this->logger?->warning('LLM tool-call arguments were not valid JSON.', [
+                'error' => json_last_error_msg(),
+                'raw'   => mb_strcut($rawArguments, 0, 512),
+            ]);
+            return [];
+        }
+
+        if ($decoded === null) {
+            $this->logger?->debug('LLM tool-call arguments were null; treating as no arguments.');
+            return [];
+        }
+
+        if ($decoded === []) {
+            return [];
+        }
+
+        if (!is_array($decoded) || array_is_list($decoded)) {
+            // Tool arguments are argument maps; a scalar or JSON list is a
+            // shape no tool can consume (and previously raised TypeError).
+            $this->logger?->warning('LLM tool-call arguments were not a JSON object.', [
+                'wrong-shape' => get_debug_type($decoded),
+                'raw'         => mb_strcut($rawArguments, 0, 512),
+            ]);
+            return [];
+        }
+
+        return $decoded;
     }
 
     /**

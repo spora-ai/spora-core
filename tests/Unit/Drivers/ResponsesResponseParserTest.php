@@ -3,8 +3,10 @@
 declare(strict_types=1);
 
 use Spora\Drivers\Exceptions\LLMProviderException;
+use Spora\Drivers\Responses\ResponsesRequestBuilder;
 use Spora\Drivers\Responses\ResponsesResponseParser;
 use Spora\Drivers\ValueObjects\ContentBlock;
+use Spora\Drivers\ValueObjects\LLMRequest;
 
 /**
  * The Responses body is a list of output *items* of different kinds, so
@@ -136,4 +138,197 @@ test('the tool name the provider echoes is mapped back to the name Spora knows',
     ], ['my-plugin-send_email' => 'my-plugin:send_email']);
 
     expect($response->toolCalls[0]->toolName)->toBe('my-plugin:send_email');
+});
+
+test('an inline reasoning tag becomes a reasoning block beside clean text', function (): void {
+    $response = responsesParser()->parse([
+        'id' => 'resp_inline',
+        'status' => 'completed',
+        'output' => [
+            [
+                'type' => 'message',
+                'role' => 'assistant',
+                'content' => [['type' => 'output_text', 'text' => '<think>plan the reply</think>The answer is 42.']],
+            ],
+        ],
+        'usage' => ['input_tokens' => 3, 'output_tokens' => 4],
+    ]);
+
+    expect($response->content)->toBe('The answer is 42.')
+        ->and($response->contentBlocks)->toHaveCount(2);
+
+    // No item id or blob: display-only, never replayed (pinned below).
+    expect($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_REASONING)
+        ->and($response->contentBlocks[0]->text)->toBe('plan the reply')
+        ->and($response->contentBlocks[0]->data)->toBeNull()
+        ->and($response->contentBlocks[0]->metadata)->toBeNull()
+        ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[1]->text)->toBe('The answer is 42.');
+});
+
+test('an orphan closing reasoning tag splits prefix reasoning from the answer', function (): void {
+    $response = responsesParser()->parse([
+        'id' => 'resp_orphan',
+        'status' => 'completed',
+        'output' => [
+            [
+                'type' => 'message',
+                'role' => 'assistant',
+                'content' => [['type' => 'output_text', 'text' => 'Ressourcen noted.</mm:think>Dann halte ich fest: alles klar.']],
+            ],
+        ],
+        'usage' => ['input_tokens' => 3, 'output_tokens' => 4],
+    ]);
+
+    expect($response->content)->toBe('Dann halte ich fest: alles klar.')
+        ->and($response->contentBlocks)->toHaveCount(2)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_REASONING)
+        ->and($response->contentBlocks[0]->text)->toBe('Ressourcen noted.')
+        ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[1]->text)->toBe('Dann halte ich fest: alles klar.');
+});
+
+test('the response content carries no reasoning tags', function (): void {
+    $response = responsesParser()->parse([
+        'id' => 'resp_content_clean',
+        'status' => 'completed',
+        'output' => [
+            [
+                'type' => 'message',
+                'role' => 'assistant',
+                'content' => [['type' => 'output_text', 'text' => '<mm:think>internal plan</mm:think>Visible answer.']],
+            ],
+        ],
+        'usage' => ['input_tokens' => 3, 'output_tokens' => 4],
+    ]);
+
+    expect($response->content)->toBe('Visible answer.')
+        ->and($response->contentBlocks[1]->text)->toBe('Visible answer.');
+    expect($response->content)->not->toContain('mm:think');
+});
+
+test('a clean output_text part passes through byte-identical', function (): void {
+    $code = "```php\nif (\$ready) {\n    echo 'hi';\n}\n```";
+
+    $response = responsesParser()->parse([
+        'id' => 'resp_clean',
+        'status' => 'completed',
+        'output' => [
+            [
+                'type' => 'message',
+                'role' => 'assistant',
+                'content' => [['type' => 'output_text', 'text' => $code]],
+            ],
+        ],
+        'usage' => ['input_tokens' => 3, 'output_tokens' => 4],
+    ]);
+
+    expect($response->content)->toBe($code)
+        ->and($response->contentBlocks)->toHaveCount(1)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[0]->text)->toBe($code);
+});
+
+test('a reasoning tag spanning output_text parts is split on the aggregate', function (): void {
+    $response = responsesParser()->parse([
+        'id' => 'resp_span',
+        'status' => 'completed',
+        'output' => [
+            [
+                'type' => 'message',
+                'role' => 'assistant',
+                'content' => [
+                    ['type' => 'output_text', 'text' => '<think>rea'],
+                    ['type' => 'output_text', 'text' => 'soning</think>answer'],
+                ],
+            ],
+        ],
+        'usage' => ['input_tokens' => 3, 'output_tokens' => 4],
+    ]);
+
+    expect($response->content)->toBe('answer')
+        ->and($response->contentBlocks)->toHaveCount(2)
+        ->and($response->contentBlocks[0]->text)->toBe('reasoning')
+        ->and($response->contentBlocks[1]->text)->toBe('answer');
+});
+
+test('an all-reasoning part emits no text block and empty content', function (): void {
+    $response = responsesParser()->parse([
+        'id' => 'resp_all_reasoning',
+        'status' => 'completed',
+        'output' => [
+            [
+                'type' => 'message',
+                'role' => 'assistant',
+                'content' => [['type' => 'output_text', 'text' => '<think>only reasoning</think>']],
+            ],
+        ],
+        'usage' => ['input_tokens' => 3, 'output_tokens' => 4],
+    ]);
+
+    expect($response->content)->toBe('')
+        ->and($response->contentBlocks)->toHaveCount(1)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_REASONING)
+        ->and($response->contentBlocks[0]->text)->toBe('only reasoning');
+});
+
+test('an all-reasoning part beside a function_call leaves content null', function (): void {
+    $response = responsesParser()->parse([
+        'id' => 'resp_all_reasoning_tool',
+        'status' => 'completed',
+        'output' => [
+            [
+                'type' => 'message',
+                'role' => 'assistant',
+                'content' => [['type' => 'output_text', 'text' => '<think>only reasoning</think>']],
+            ],
+            [
+                'type' => 'function_call',
+                'call_id' => 'call_abc',
+                'name' => 'send_email',
+                'arguments' => '{}',
+            ],
+        ],
+        'usage' => ['input_tokens' => 3, 'output_tokens' => 4],
+    ]);
+
+    expect($response->content)->toBeNull()
+        ->and($response->toolCalls)->toHaveCount(1)
+        ->and($response->contentBlocks)->toHaveCount(1)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_REASONING);
+});
+
+test('a synthetic inline reasoning block is dropped on replay', function (): void {
+    $response = responsesParser()->parse([
+        'id' => 'resp_replay',
+        'status' => 'completed',
+        'output' => [
+            [
+                'type' => 'message',
+                'role' => 'assistant',
+                'content' => [['type' => 'output_text', 'text' => '<think>plan the reply</think>The answer is 42.']],
+            ],
+        ],
+        'usage' => ['input_tokens' => 3, 'output_tokens' => 4],
+    ]);
+
+    $body = (new ResponsesRequestBuilder('sk-test', 'gpt-6-astra', false))->buildBody(new LLMRequest(
+        systemPrompt: 'You are helpful.',
+        messages: [[
+            'role' => 'assistant',
+            'content' => array_map(
+                static fn(ContentBlock $block): array => $block->toArray(),
+                $response->contentBlocks,
+            ),
+        ]],
+        tools: [],
+    ));
+
+    expect($body['input'])->toHaveCount(1)
+        ->and($body['input'][0])->toBe([
+            'type' => 'message',
+            'role' => 'assistant',
+            'content' => [['type' => 'output_text', 'text' => 'The answer is 42.']],
+        ]);
+    expect(json_encode($body['input']))->not->toContain('plan the reply');
 });
