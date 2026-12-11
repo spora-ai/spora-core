@@ -1019,6 +1019,57 @@ test('complete retains a closing-only residual in reasoning_content verbatim', f
         ->and($response->contentBlocks[1]->text)->toBe("Visible.\n\nvisible</mm:think>tail");
 });
 
+test('complete keeps text between mismatched reasoning regions in reasoning_content visible', function (): void {
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-multi-region-mismatched',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => 'Visible.',
+                'reasoning_content' => '<think>a</think><thought>b</thinking>Keep this.<thought>c</thinking>Answer.',
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 5, 'completion_tokens' => 3],
+    ]);
+
+    expect($response->content)->toContain('Keep this.')
+        ->and($response->content)->toContain('Answer.')
+        ->and($response->content)->toBe("Visible.\n\nKeep this.\n\nAnswer.")
+        ->and($response->contentBlocks)->toHaveCount(2)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+        ->and($response->contentBlocks[0]->text)->toBe("a\n\nb\n\nc")
+        ->and($response->contentBlocks[0]->text)->toContain('b')
+        ->and($response->contentBlocks[0]->text)->toContain('c')
+        ->and($response->contentBlocks[0]->text)->not->toContain('Keep this.')
+        ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[1]->text)->toBe("Visible.\n\nKeep this.\n\nAnswer.");
+});
+
+test('complete does not promote reasoning when a trailing reasoning tag is empty and unclosed', function (): void {
+    $logger = new DueWorkCapturingLogger();
+
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-empty-trailing-opener',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => '',
+                'reasoning_content' => '<think>a</think><think>',
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 5, 'completion_tokens' => 3],
+    ], $logger);
+
+    expect($response->content)->toBe('')
+        ->and($response->contentBlocks)->toHaveCount(1)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+        ->and($response->contentBlocks[0]->text)->toBe('a');
+    expect(openAILogRecords($logger, 'warning', 'Promoted orphaned reasoning to visible text because the provider returned empty content.'))
+        ->toHaveCount(0);
+});
+
 test('complete retains text before a trailing closing marker in string content', function (): void {
     $response = openAIDriverComplete([
         'id'      => 'chatcmpl-double-strip-string',

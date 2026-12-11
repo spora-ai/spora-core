@@ -361,6 +361,23 @@ test('split extracts a genuine pair among many unmatched tags without rescanning
         ->and($elapsed)->toBeLessThan(2.0);
 });
 
+test('split bounds openers that share one terminator without rescanning the shared span', function (): void {
+    // Every '<mm:think' opener's attribute span ends at the same
+    // '>'; restarting the walk at offset+1 after each failed opener
+    // used to rescan that shared span every time (quadratic). The
+    // opener bytes stay literal text; only the genuine pair splits.
+    $raw = str_repeat('<' . 'mm:think', 2000) . '>' . tte_tag_open() . 'real' . tte_tag_close();
+    $expectedText = str_repeat('<' . 'mm:think', 2000) . '>';
+
+    $startedAt = microtime(true);
+    $result = ThinkingTagExtractor::split($raw);
+    $elapsed = microtime(true) - $startedAt;
+
+    expect($result['reasoning'])->toBe('real')
+        ->and($result['text'])->toBe($expectedText)
+        ->and($elapsed)->toBeLessThan(2.0);
+});
+
 test('split leaves differently-namespaced tags untouched', function (): void {
     $raw = tte_ns_open('a:think') . 'x' . tte_ns_close('b:think') . 'tail';
 

@@ -113,6 +113,21 @@ final class ThinkingTagExtractor
                     $closersByName[$closerName][] = [$closerStart, $closerEnd];
                 }
 
+                // Every opener's attribute span ends at the first
+                // '>' at or after its name. Indexing those offsets
+                // once keeps a run of openers sharing one terminator
+                // (`<mm:think<mm:think>`) from rescanning the same
+                // span at every failed opener.
+                $gtMatches = [];
+                $gtCount = preg_match_all('/>/', $rawContent, $gtMatches, PREG_OFFSET_CAPTURE);
+                if ($gtCount === false || preg_last_error() !== 0) {
+                    return self::failureFallback($rawContent, $logger);
+                }
+                $gtOffsets = [];
+                foreach ($gtMatches[0] as $gtMatch) {
+                    $gtOffsets[] = (int) $gtMatch[1];
+                }
+
                 $closerCursor = array_fill_keys(array_keys($closersByName), 0);
                 $segments = [];
                 $lastPos = 0;
@@ -120,7 +135,7 @@ final class ThinkingTagExtractor
                 while (true) {
                     $openerMatch = [];
                     $openerFound = preg_match(
-                        self::openingTagPattern(),
+                        self::openingNamePattern(),
                         $rawContent,
                         $openerMatch,
                         PREG_OFFSET_CAPTURE,
@@ -133,8 +148,14 @@ final class ThinkingTagExtractor
                         break;
                     }
                     $openerStart = (int) ($openerMatch[0][1] ?? 0);
-                    $openerEnd = $openerStart + strlen((string) ($openerMatch[0][0] ?? ''));
+                    $nameEnd = $openerStart + strlen((string) ($openerMatch[0][0] ?? ''));
                     $name = strtolower((string) ($openerMatch[1][0] ?? ''));
+                    $gtIndex = self::firstOffsetAtOrAfter($gtOffsets, $nameEnd);
+                    if ($gtIndex === null) {
+                        $searchFrom = $openerStart + 1;
+                        continue;
+                    }
+                    $openerEnd = $gtOffsets[$gtIndex] + 1;
                     $closerList = $closersByName[$name] ?? [];
                     $cursor = $closerCursor[$name] ?? 0;
                     while ($cursor < count($closerList) && $closerList[$cursor][0] < $openerEnd) {
@@ -245,6 +266,35 @@ final class ThinkingTagExtractor
     private static function openingTagPattern(): string
     {
         return '/<\s*((?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought))\b[^>]*>/i';
+    }
+
+    /**
+     * Opening-tag name without the attribute span; group 1 is the full
+     * name and the match ends where the name ends. The walk resolves
+     * the terminator from the precomputed '>' index, so this pattern
+     * never scans [^>]* to the shared terminator.
+     */
+    private static function openingNamePattern(): string
+    {
+        return '/<\s*((?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought))\b/i';
+    }
+
+    /** Index of the first offset at or after $min in a sorted offset list, or null when none exists. */
+    private static function firstOffsetAtOrAfter(array $offsets, int $min): ?int
+    {
+        $count = count($offsets);
+        $lo = 0;
+        $hi = $count;
+        while ($lo < $hi) {
+            $mid = ($lo + $hi) >> 1;
+            if ($offsets[$mid] < $min) {
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid;
+            }
+        }
+
+        return $lo < $count ? $lo : null;
     }
 
     /** A closing tag of a known reasoning name, namespaces included; group 1 is the full name. */

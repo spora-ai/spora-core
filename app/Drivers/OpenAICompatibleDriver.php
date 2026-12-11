@@ -396,79 +396,70 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
 
     /**
      * Fallback for an unclosed or mismatched tag pair that
-     * {@see ThinkingTagExtractor::split()} left in the text. Text before
-     * the first marker stays text, mirroring split(). With a closing
-     * marker present the tail after the last close is text too — a
-     * mismatched close still ends the tagged region; without one the
-     * remainder is reasoning with markers stripped. A further opening
-     * marker in the tail starts a trailing unclosed region: text before
-     * it stays text, the rest is reasoning.
+     * {@see ThinkingTagExtractor::split()} left in the text. Regions are
+     * segmented iteratively, each ending at its first closing marker
+     * (any recognised name, so a mismatched close still ends the
+     * region); text between regions stays text. A region with no
+     * closing marker runs to the end of the value.
      *
-     * An unclosed region makes the result non-promotable — the provider
-     * marked the text as reasoning by leaving its tag open.
+     * An unclosed region makes the result non-promotable, even when its
+     * stripped body is empty — the provider marked the text as
+     * reasoning by leaving its tag open.
      *
      * @return array{text: string, reasoning: string, promotable: bool}
      */
     private function splitUnclosedOrMismatchedReasoning(string $value): array
     {
-        $markerPattern = '/<\s*\/?\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i';
         $closePattern = '/<\s*\/\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\s*>/i';
         $openPattern = '/<\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i';
 
-        if (preg_match($markerPattern, $value, $first, PREG_OFFSET_CAPTURE) !== 1) {
-            return ['text' => '', 'reasoning' => trim($value), 'promotable' => true];
-        }
+        $textParts = [];
+        $reasoningParts = [];
+        $sawRegion = false;
+        $sawUnclosedRegion = false;
+        $rest = $value;
 
-        $firstOffset = (int) $first[0][1];
-        $prefix = trim(substr($value, 0, $firstOffset));
-        $remainder = substr($value, $firstOffset);
+        while (true) {
+            if (preg_match($openPattern, $rest, $openMatch, PREG_OFFSET_CAPTURE) !== 1) {
+                if (!$sawRegion && preg_match($closePattern, $rest) !== 1) {
+                    return ['text' => '', 'reasoning' => trim($rest), 'promotable' => true];
+                }
+                $remainder = trim($rest);
+                if ($remainder !== '') {
+                    $textParts[] = $remainder;
+                }
+                break;
+            }
 
-        $closeCount = preg_match_all($closePattern, $remainder, $closes, PREG_OFFSET_CAPTURE);
-        if ($closeCount === false || $closeCount === 0) {
-            $reasoning = trim($this->stripReasoningMarkers($remainder));
-
-            return [
-                'text' => $prefix,
-                'reasoning' => $reasoning,
-                'promotable' => $reasoning === '',
-            ];
-        }
-
-        $closeTag = (string) $closes[0][$closeCount - 1][0];
-        $closeOffset = (int) $closes[0][$closeCount - 1][1];
-        $tail = trim(substr($remainder, $closeOffset + strlen($closeTag)));
-        $headReasoning = trim($this->stripReasoningMarkers(substr($remainder, 0, $closeOffset)));
-
-        $textParts = [$prefix];
-        $reasoningParts = [$headReasoning];
-        $incomplete = false;
-        if (preg_match($openPattern, $tail, $openMatch, PREG_OFFSET_CAPTURE) === 1) {
             $openOffset = (int) $openMatch[0][1];
-            $beforeOpen = trim(substr($tail, 0, $openOffset));
-            if ($beforeOpen !== '') {
-                $textParts[] = $beforeOpen;
+            $prefix = trim(substr($rest, 0, $openOffset));
+            if ($prefix !== '') {
+                $textParts[] = $prefix;
             }
-            $trailingReasoning = trim($this->stripReasoningMarkers(substr($tail, $openOffset)));
-            if ($trailingReasoning !== '') {
-                $reasoningParts[] = $trailingReasoning;
-            }
-            $incomplete = true;
-        } elseif ($tail !== '') {
-            $textParts[] = $tail;
-        }
+            $afterOpen = substr($rest, $openOffset + strlen((string) $openMatch[0][0]));
 
-        $reasoning = implode("\n\n", array_filter(
-            $reasoningParts,
-            static fn(string $part): bool => $part !== '',
-        ));
+            if (preg_match($closePattern, $afterOpen, $closeMatch, PREG_OFFSET_CAPTURE) !== 1) {
+                $sawUnclosedRegion = true;
+                $reasoning = trim($this->stripReasoningMarkers($afterOpen));
+                if ($reasoning !== '') {
+                    $reasoningParts[] = $reasoning;
+                }
+                break;
+            }
+
+            $sawRegion = true;
+            $closeOffset = (int) $closeMatch[0][1];
+            $reasoning = trim($this->stripReasoningMarkers(substr($afterOpen, 0, $closeOffset)));
+            if ($reasoning !== '') {
+                $reasoningParts[] = $reasoning;
+            }
+            $rest = substr($afterOpen, $closeOffset + strlen((string) $closeMatch[0][0]));
+        }
 
         return [
-            'text' => implode("\n\n", array_filter(
-                $textParts,
-                static fn(string $part): bool => $part !== '',
-            )),
-            'reasoning' => $reasoning,
-            'promotable' => !$incomplete || $reasoning === '',
+            'text' => implode("\n\n", $textParts),
+            'reasoning' => implode("\n\n", $reasoningParts),
+            'promotable' => !$sawUnclosedRegion,
         ];
     }
 
