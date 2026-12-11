@@ -341,6 +341,26 @@ test('split leaves large mismatched-only payloads byte-identical without rescann
         ->and($elapsed)->toBeLessThan(2.0);
 });
 
+test('split extracts a genuine pair among many unmatched tags without rescanning openers', function (): void {
+    // A genuine pair must not re-arm the suffix rescan: 1000 unmatched
+    // namespaced openers before it and 1000 mismatched closers after
+    // it used to cost O(n^2) in the lazy-body scan.
+    $filler = str_repeat('x', 100) . ' ';
+    $raw = str_repeat(tte_mm_open() . $filler, 1000)
+        . tte_tag_open() . 'real' . tte_tag_close()
+        . str_repeat(tte_ns_close('mm:thought'), 1000);
+    $expectedText = str_repeat(tte_mm_open() . $filler, 1000)
+        . str_repeat(tte_ns_close('mm:thought'), 1000);
+
+    $startedAt = microtime(true);
+    $result = ThinkingTagExtractor::split($raw);
+    $elapsed = microtime(true) - $startedAt;
+
+    expect($result['reasoning'])->toBe('real')
+        ->and($result['text'])->toBe($expectedText)
+        ->and($elapsed)->toBeLessThan(2.0);
+});
+
 test('split leaves differently-namespaced tags untouched', function (): void {
     $raw = tte_ns_open('a:think') . 'x' . tte_ns_close('b:think') . 'tail';
 
@@ -355,7 +375,10 @@ test('split logs a warning when PCRE fails and returns the raw payload', functio
     $closed = str_repeat(tte_tag_open() . $filler, 3000) . tte_tag_close() . 'tail';
     $logger = new DueWorkCapturingLogger();
 
-    $previous = ini_set('pcre.backtrack_limit', '10000');
+    // The pairing scan is linear and consumes almost no backtrack
+    // budget, so the limit must drop to 1 to force a PCRE error; the
+    // fallback contract (raw payload + one warning) is unchanged.
+    $previous = ini_set('pcre.backtrack_limit', '1');
     try {
         $result = ThinkingTagExtractor::split($closed, $logger);
     } finally {

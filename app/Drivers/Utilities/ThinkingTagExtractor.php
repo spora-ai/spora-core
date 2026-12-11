@@ -60,10 +60,8 @@ final class ThinkingTagExtractor
 
         if ($hasClosingTag === 1) {
             // The closers present must share a name with an opener:
-            // otherwise the backreference fails only at EOF after
-            // rescanning the suffix from every opener (quadratic on
-            // mismatched payloads). Two name scans stay linear and
-            // mismatched-only input falls through untouched below.
+            // otherwise no pair can match and the payload falls through
+            // untouched below. Two name scans stay linear.
             $openingMatches = [];
             $openingCount = preg_match_all(self::openingTagPattern(), $rawContent, $openingMatches);
             if ($openingCount === false || preg_last_error() !== 0) {
@@ -88,19 +86,75 @@ final class ThinkingTagExtractor
             }
 
             if ($hasBalancedPair) {
-                $callbackResult = preg_replace_callback(
-                    self::pattern(),
-                    static function (array $match) use (&$reasoningParts, &$tagFound): string {
-                        $tagFound = true;
-                        $reasoningParts[] = (string) ($match[2] ?? '');
-                        return '';
-                    },
+                // Pairing walk that mirrors the former lazy-body scan
+                // without its rescans: closers are indexed once by
+                // name, then openers are visited left-to-right and
+                // each takes the first same-name closer at or after
+                // its body start. An opener with no such closer stays
+                // literal and the search resumes just past it, so
+                // unmatched openers cost O(1) instead of rescanning
+                // the suffix to EOF (quadratic whenever a genuine
+                // pair sits among unmatched tags of other names).
+                $closerMatches = [];
+                $closerCount = preg_match_all(
+                    self::balancedClosePattern(),
                     $rawContent,
+                    $closerMatches,
+                    PREG_OFFSET_CAPTURE,
                 );
-                if ($callbackResult === null || preg_last_error() !== 0) {
+                if ($closerCount === false || preg_last_error() !== 0) {
                     return self::failureFallback($rawContent, $logger);
                 }
-                $cleaned = $callbackResult;
+                $closersByName = [];
+                foreach (($closerMatches[0] ?? []) as $closerIndex => $closerFull) {
+                    $closerName = strtolower((string) ($closerMatches[1][$closerIndex][0] ?? ''));
+                    $closerStart = (int) $closerFull[1];
+                    $closerEnd = $closerStart + strlen((string) $closerFull[0]);
+                    $closersByName[$closerName][] = [$closerStart, $closerEnd];
+                }
+
+                $closerCursor = array_fill_keys(array_keys($closersByName), 0);
+                $segments = [];
+                $lastPos = 0;
+                $searchFrom = 0;
+                while (true) {
+                    $openerMatch = [];
+                    $openerFound = preg_match(
+                        self::openingTagPattern(),
+                        $rawContent,
+                        $openerMatch,
+                        PREG_OFFSET_CAPTURE,
+                        $searchFrom,
+                    );
+                    if ($openerFound === false || preg_last_error() !== 0) {
+                        return self::failureFallback($rawContent, $logger);
+                    }
+                    if ($openerFound === 0) {
+                        break;
+                    }
+                    $openerStart = (int) ($openerMatch[0][1] ?? 0);
+                    $openerEnd = $openerStart + strlen((string) ($openerMatch[0][0] ?? ''));
+                    $name = strtolower((string) ($openerMatch[1][0] ?? ''));
+                    $closerList = $closersByName[$name] ?? [];
+                    $cursor = $closerCursor[$name] ?? 0;
+                    while ($cursor < count($closerList) && $closerList[$cursor][0] < $openerEnd) {
+                        $cursor++;
+                    }
+                    if ($cursor >= count($closerList)) {
+                        $closerCursor[$name] = $cursor;
+                        $searchFrom = $openerStart + 1;
+                        continue;
+                    }
+                    [$closerStart, $closerEnd] = $closerList[$cursor];
+                    $closerCursor[$name] = $cursor + 1;
+                    $tagFound = true;
+                    $reasoningParts[] = (string) substr($rawContent, $openerEnd, $closerStart - $openerEnd);
+                    $segments[] = (string) substr($rawContent, $lastPos, $openerStart - $lastPos);
+                    $lastPos = $closerEnd;
+                    $searchFrom = $closerEnd;
+                }
+                $segments[] = (string) substr($rawContent, $lastPos);
+                $cleaned = implode('', $segments);
             }
         }
 
@@ -177,15 +231,14 @@ final class ThinkingTagExtractor
     }
 
     /**
-     * Single alternation regex walks the string in source order so mixed
-     * tag types preserve their original sequencing. The optional vendor
-     * namespace sits in a non-capturing prefix, keeping group 1 the full
-     * tag name and group 2 the body. `\1` backref enforces matching
-     * open/close tags so mismatched pairs cannot match.
+     * A closing tag that can pair with an opener; group 1 is the full
+     * name. Mirrors the former balanced pattern's closing side: no
+     * whitespace between `<` and `/`, and no attributes. Narrower than
+     * {@see self::orphanClosePattern()} on the leading whitespace only.
      */
-    private static function pattern(): string
+    private static function balancedClosePattern(): string
     {
-        return '/<\s*((?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought))\b[^>]*>(.*?)<\/\s*\1\s*>/is';
+        return '/<\/\s*((?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought))\s*>/i';
     }
 
     /** Any opening tag of a known reasoning name, namespaces included; group 1 is the full name. */

@@ -923,6 +923,102 @@ test('complete does not promote a trailing unclosed region when content is empty
         ->toHaveCount(0);
 });
 
+test('complete keeps a trailing unclosed region after a balanced pair out of visible text', function (): void {
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-balanced-tail-unclosed',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => 'Visible.',
+                'reasoning_content' => '<think>a</think>answer<think>secret',
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 5, 'completion_tokens' => 3],
+    ]);
+
+    expect($response->content)->toBe("Visible.\n\nanswer")
+        ->and($response->content)->not->toContain('secret')
+        ->and($response->content)->not->toContain('<think>')
+        ->and($response->contentBlocks)->toHaveCount(2)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+        ->and($response->contentBlocks[0]->text)->toBe("a\n\nsecret")
+        ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[1]->text)->toBe("Visible.\n\nanswer");
+});
+
+test('complete keeps text before a trailing unclosed region after a balanced pair as text', function (): void {
+    $logger = new DueWorkCapturingLogger();
+
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-balanced-tail-unclosed-empty',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => '',
+                'reasoning_content' => '<think>a</think>answer<think>secret',
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 5, 'completion_tokens' => 3],
+    ], $logger);
+
+    expect($response->content)->toBe('answer')
+        ->and($response->contentBlocks)->toHaveCount(2)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+        ->and($response->contentBlocks[0]->text)->toBe("a\n\nsecret")
+        ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[1]->text)->toBe('answer');
+    expect(openAILogRecords($logger, 'warning', 'Promoted orphaned reasoning to visible text because the provider returned empty content.'))
+        ->toHaveCount(0);
+});
+
+test('complete does not promote a trailing unclosed region after a balanced pair when content is empty', function (): void {
+    $logger = new DueWorkCapturingLogger();
+
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-balanced-tail-unclosed-noprefix',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => '',
+                'reasoning_content' => '<think>a</think><think>secret',
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 5, 'completion_tokens' => 3],
+    ], $logger);
+
+    expect($response->content)->toBe('')
+        ->and($response->contentBlocks)->toHaveCount(1)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+        ->and($response->contentBlocks[0]->text)->toBe("a\n\nsecret");
+    expect(openAILogRecords($logger, 'warning', 'Promoted orphaned reasoning to visible text because the provider returned empty content.'))
+        ->toHaveCount(0);
+});
+
+test('complete retains a closing-only residual in reasoning_content verbatim', function (): void {
+    $response = openAIDriverComplete([
+        'id'      => 'chatcmpl-closing-only-residual',
+        'choices' => [[
+            'finish_reason' => 'stop',
+            'message'       => [
+                'role'             => 'assistant',
+                'content'          => 'Visible.',
+                'reasoning_content' => '<mm:think>a</mm:think>visible</mm:think>tail',
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 5, 'completion_tokens' => 3],
+    ]);
+
+    expect($response->content)->toBe("Visible.\n\nvisible</mm:think>tail")
+        ->and($response->contentBlocks)->toHaveCount(2)
+        ->and($response->contentBlocks[0]->type)->toBe(ContentBlock::TYPE_THINKING)
+        ->and($response->contentBlocks[0]->text)->toBe('a')
+        ->and($response->contentBlocks[1]->type)->toBe(ContentBlock::TYPE_TEXT)
+        ->and($response->contentBlocks[1]->text)->toBe("Visible.\n\nvisible</mm:think>tail");
+});
+
 test('complete retains text before a trailing closing marker in string content', function (): void {
     $response = openAIDriverComplete([
         'id'      => 'chatcmpl-double-strip-string',

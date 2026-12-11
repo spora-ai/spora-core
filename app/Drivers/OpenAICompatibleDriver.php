@@ -362,6 +362,28 @@ final class OpenAICompatibleDriver extends AbstractCompatibleDriver implements D
             if ($split['reasoning'] === '' && !$this->containsReasoningTag($trimmed)) {
                 return ['text' => '', 'reasoning' => $trimmed, 'promotable' => true];
             }
+            // A balanced pair upstream leaves any trailing unclosed
+            // opening in the split text. Segment from that opening so
+            // its region merges into reasoning instead of leaking as
+            // visible text; closing-only residual stays verbatim.
+            $openPattern = '/<\s*(?:[A-Za-z0-9_.-]+:)?(?:think|thinking|thought)\b[^>]*>/i';
+            if (preg_match($openPattern, $split['text'], $openMatch, PREG_OFFSET_CAPTURE) === 1) {
+                $openOffset = (int) $openMatch[0][1];
+                $prefix = trim(substr($split['text'], 0, $openOffset));
+                $residual = $this->splitUnclosedOrMismatchedReasoning(substr($split['text'], $openOffset));
+
+                return [
+                    'text' => implode("\n\n", array_filter(
+                        [$prefix, $residual['text']],
+                        static fn(string $part): bool => $part !== '',
+                    )),
+                    'reasoning' => implode("\n\n", array_filter(
+                        [$split['reasoning'], $residual['reasoning']],
+                        static fn(string $part): bool => $part !== '',
+                    )),
+                    'promotable' => $residual['promotable'],
+                ];
+            }
             return ['text' => $split['text'], 'reasoning' => $split['reasoning'], 'promotable' => true];
         }
         return ['text' => '', 'reasoning' => '', 'promotable' => true];
