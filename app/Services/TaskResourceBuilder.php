@@ -183,7 +183,8 @@ final class TaskResourceBuilder
      *     history: list<array<string, mixed>>,
      *     totals: array<string, int>,
      *     data: array<string, mixed>|null,
-     *     pending_questions: list<array<string, mixed>>|null
+     *     pending_questions: list<array<string, mixed>>|null,
+     *     trigger_user?: array{id: int, name: string|null, email: string}
      * }
      */
     public function taskDetailResource(Task $task, ?int $sinceSequence = null): array
@@ -207,6 +208,17 @@ final class TaskResourceBuilder
         // must NOT carry these fields, so the list view stays minimal
         // and the action-level wire shapes don't drift.
         $resource['data'] = $task->data;
+
+        // The user who sent this task — chat surfaces name them above
+        // their messages. Detail-only like `data`/`pending_questions`
+        // above: the list stays minimal and avoids a per-task lookup.
+        if ($task->triggerUser !== null) {
+            $resource['trigger_user'] = [
+                'id'    => $task->triggerUser->id,
+                'name'  => $task->triggerUser->name,
+                'email' => $task->triggerUser->email,
+            ];
+        }
 
         $resource['pending_questions'] = null;
         if (is_string($task->pending_state) && $task->pending_state !== '') {
