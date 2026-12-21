@@ -219,7 +219,7 @@ it('asks about the provider request before it leaves', function (): void {
 });
 
 
-it('cancels a reservation on provider failure without replacing the original error', function (): void {
+it('preserves the provider error when cancellation and logging both fail', function (): void {
     $userId = bootAuthLayer()->register('metering-cancel@example.com', 'Password1!', 'Metering');
     $agentId = $this->makeAgentWithPrincipal([], $userId);
     $task = Task::create([
@@ -258,7 +258,9 @@ it('cancels a reservation on provider failure without replacing the original err
     $driver->allows('complete')->andThrow(new RuntimeException('Provider failed'));
     $factory = Mockery::mock(DriverFactory::class);
     $factory->allows('makeFromAgentWithConfig')->andReturn([$driver, (new \Spora\Models\LLMDriverConfiguration())->forceFill(['id' => 42])]);
-    $runner = new LlmCallRunner($factory, $meter, logger: new NullLogger());
+    $logger = Mockery::mock(\Psr\Log\LoggerInterface::class);
+    $logger->expects('error')->once()->andThrow(new RuntimeException('Logging failed'));
+    $runner = new LlmCallRunner($factory, $meter, logger: $logger);
 
     expect(fn() => $runner->complete($task, Agent::findOrFail($agentId), meteringRunnerRequest()))
         ->toThrow(RuntimeException::class, 'Provider failed')

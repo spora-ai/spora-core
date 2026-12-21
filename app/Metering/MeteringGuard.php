@@ -85,14 +85,18 @@ final class MeteringGuard
 
     private function logFailure(string $operation, MeteringContext $context, string $kind, Throwable $e): void
     {
-        $this->logger?->error('Usage meter failed — the call proceeds', [
-            'operation'       => $operation,
-            'kind'            => $kind,
-            'task_id'         => $context->taskId,
-            'agent_id'        => $context->agentId,
-            'principal_id'    => $context->principalId,
-            'exception_class' => get_class($e),
-            'message'         => $e->getMessage(),
-        ]);
+        try {
+            $this->logger?->error('Usage meter failed — the call proceeds', [
+                'operation'       => $operation,
+                'kind'            => $kind,
+                'task_id'         => $context->taskId,
+                'agent_id'        => $context->agentId,
+                'principal_id'    => $context->principalId,
+                'exception_class' => get_class($e),
+                'message'         => $e->getMessage(),
+            ]);
+        } catch (Throwable) {
+            // Logging must not turn a meter failure into a run failure.
+        }
     }
 }

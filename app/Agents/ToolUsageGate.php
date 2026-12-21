@@ -110,28 +110,32 @@ final class ToolUsageGate
         }
 
         try {
-            $keys = $this->toolConfig->maskablePasswordKeys($toolClass);
-            if ($keys === []) {
-                return 'installation';
-            }
-            $settings = $this->toolConfig->getEffectiveSettingsWithSource($toolClass, $agentId, context: $principal);
-            $source = $this->classifyCredentials($keys, $settings);
-
-            // Older tools resolve settings through the owner's user ID while
-            // newer tools pass the principal context. When the two cascades
-            // disagree, the tool has not declared which one it uses.
-            if ($principal->type !== Principal::TYPE_USER && $principal->ownerUserId !== null) {
-                $legacy = $this->toolConfig->getEffectiveSettingsWithSource($toolClass, $agentId, $principal->ownerUserId);
-                if ($source !== $this->classifyCredentials($keys, $legacy)) {
-                    return 'unknown';
-                }
-            }
-
-            return $source;
+            return $this->resolveCredentialSource($this->toolConfig, $toolClass, $agentId, $principal);
         } catch (Throwable) {
             // Attribution must never prevent the tool from running.
             return 'unknown';
         }
+    }
+
+    private function resolveCredentialSource(ToolConfigService $config, string $toolClass, int $agentId, PrincipalContext $principal): string
+    {
+        $keys = $config->maskablePasswordKeys($toolClass);
+        if ($keys === []) {
+            return 'installation';
+        }
+        $settings = $config->getEffectiveSettingsWithSource($toolClass, $agentId, context: $principal);
+        $source = $this->classifyCredentials($keys, $settings);
+
+        // Older tools resolve through the owner's user ID. Where the two
+        // cascades disagree, we cannot tell which credentials a tool used.
+        if ($principal->type !== Principal::TYPE_USER && $principal->ownerUserId !== null) {
+            $legacy = $config->getEffectiveSettingsWithSource($toolClass, $agentId, $principal->ownerUserId);
+            if ($source !== $this->classifyCredentials($keys, $legacy)) {
+                return 'unknown';
+            }
+        }
+
+        return $source;
     }
 
     /**
