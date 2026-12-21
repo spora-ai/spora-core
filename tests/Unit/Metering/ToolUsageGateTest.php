@@ -166,3 +166,48 @@ it('classifies the credential source independently of other tool settings', func
     expect($subject->credentialSource)->toBe('principal')
         ->and($meter->toolUsage[0][1]->credentialSource)->toBe('principal');
 });
+
+it('leaves missing owner principals untouched and reports ambiguous group credentials as unknown', function (): void {
+    [$agent, $task] = toolUsageGateSeed();
+    $member = (int) $task->trigger_user_id;
+    $personalId = (int) $task->principal_id;
+    $owner = bootAuthLayer()->register('metering-owner@example.com', 'Password1!', 'Owner');
+    $group = \Spora\Models\Group::create(['name' => 'Team', 'created_by_user_id' => $owner]);
+    \Spora\Models\GroupMembership::create(['group_id' => $group->id, 'user_id' => $owner, 'role' => 'owner']);
+    $principal = new \Spora\Services\PrincipalService(new \Spora\Services\PrincipalResolver())->ensureGroupPrincipal((int) $group->id);
+    $agent->update(['principal_id' => $principal->id]);
+    $task->update(['principal_id' => $principal->id]);
+    $context = new \Spora\Services\PrincipalContext($principal->id, $principal->type, $owner, $owner);
+    $tool = new \Tests\Unit\Tools\AcmeStandaloneTool();
+    $config = new \Spora\Services\ToolConfigService(
+        new \Spora\Core\SecurityManager(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)),
+        new NullLogger(),
+        [$tool::class],
+        new \Spora\Services\ToolConfigOverrides(groupCascadeEnabled: true),
+    );
+    $config->putGlobalSettings($tool::class, ['api_key' => 'global-secret']);
+    $gate = new ToolUsageGate(
+        new MeteringGuard(new StubUsageMeter()),
+        new MeteringContextFactory(),
+        new ToolOperationResolver(),
+        $config,
+    );
+    $source = static fn() => $gate->scopeFor($task->id, 'acme_standalone', $tool::class, $tool, [], $agent->id, $context)?->credentialSource;
+    expect($source())->toBe('unknown')
+        ->and(\Spora\Models\Principal::where('user_id', $owner)->exists())->toBeFalse();
+
+    $ownerPrincipalId = createUserPrincipalPublic($owner);
+    expect($source())->toBe('installation');
+    $config->putPrincipalSettings($tool::class, $ownerPrincipalId, ['api_key' => 'owner-secret']);
+    expect($source())->toBe('unknown');
+
+    // With group inheritance enabled even a personal agent can resolve
+    // different credentials through the legacy user and principal paths.
+    \Spora\Models\GroupMembership::create(['group_id' => $group->id, 'user_id' => $member, 'role' => 'member']);
+    $agent->update(['principal_id' => $personalId]);
+    $task->update(['principal_id' => $personalId]);
+    $personal = new \Spora\Services\PrincipalContext($personalId, \Spora\Models\Principal::TYPE_USER, $member, $member);
+    $config->putPrincipalSettings($tool::class, (int) $principal->id, ['api_key' => 'inherited-secret']);
+    $scope = $gate->scopeFor($task->id, 'acme_standalone', $tool::class, $tool, [], $agent->id, $personal);
+    expect($scope?->credentialSource)->toBe('unknown');
+});

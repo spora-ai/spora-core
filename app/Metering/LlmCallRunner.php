@@ -55,7 +55,7 @@ final class LlmCallRunner
         $subject = new LlmSubject(
             $driver->getProviderName(),
             $driver->getModelName(),
-            (int) $config->id,
+            $config === null ? null : (int) $config->id,
             $request->contextWindow > 0 ? $request->contextWindow : (int) ($config->context_window ?? 0),
             $request->maxTokens,
         );

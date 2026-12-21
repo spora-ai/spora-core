@@ -266,3 +266,44 @@ it('preserves the provider error when cancellation and logging both fail', funct
         ->toThrow(RuntimeException::class, 'Provider failed')
         ->and($meter->cancelled)->toBeTrue();
 });
+
+it('honors a legacy factory override with and without a meter', function (bool $metered): void {
+    $userId = bootAuthLayer()->register('legacy-factory@example.com', 'Password1!', 'Metering');
+    $agentId = $this->makeAgentWithPrincipal([], $userId);
+    $task = Task::create([
+        'agent_id' => $agentId,
+        'principal_id' => createUserPrincipalPublic($userId),
+        'status' => 'RUNNING',
+        'user_prompt' => 'meter me',
+        'step_count' => 0,
+        'max_steps' => 10,
+    ]);
+
+    $calls = 0;
+    $factory = new class (meteringRunnerDriver($calls)) extends DriverFactory {
+        public int $resolutions = 0;
+
+        public function __construct(private readonly LLMDriverInterface $driver) {}
+
+        public function makeFromAgent(Agent $agent): LLMDriverInterface
+        {
+            $this->resolutions++;
+            return $this->driver;
+        }
+    };
+    $meter = new StubUsageMeter();
+    $runner = new LlmCallRunner($factory, $metered ? $meter : new \Spora\Metering\NullUsageMeter());
+    $runner->complete($task, Agent::findOrFail($agentId), meteringRunnerRequest());
+
+    expect($calls)->toBe(1)
+        ->and($factory->resolutions)->toBe(1)
+        ->and($meter->llmUsage)->toHaveCount((int) $metered);
+    if ($metered) {
+        $subject = $meter->evaluations[0][1];
+        if (!$subject instanceof \Spora\Metering\LlmSubject) {
+            throw new RuntimeException('Expected an LLM subject.');
+        }
+        expect($subject->llmConfigId)->toBeNull()
+            ->and($meter->llmUsage[0][1]->llmConfigId)->toBeNull();
+    }
+})->with([true, false]);

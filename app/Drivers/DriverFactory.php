@@ -7,6 +7,7 @@ namespace Spora\Drivers;
 use InvalidArgumentException;
 use Psr\Log\LoggerInterface;
 use ReflectionClass;
+use ReflectionMethod;
 use Spora\Agents\Exceptions\LlmConfigurationMissingException;
 use Spora\Drivers\Exceptions\DriverClassNotFoundException;
 use Spora\Drivers\Exceptions\LLMConfigDecryptFailedException;
@@ -56,15 +57,27 @@ class DriverFactory
 
     public function makeFromAgent(Agent $agent): LLMDriverInterface
     {
-        return $this->makeFromAgentWithConfig($agent)[0];
+        return $this->resolveFromAgent($agent)[0];
     }
 
     /**
      * Resolve once so the metering identity describes the driver actually built.
      *
-     * @return array{LLMDriverInterface, LLMDriverConfiguration}
+     * @return array{LLMDriverInterface, ?LLMDriverConfiguration}
      */
     public function makeFromAgentWithConfig(Agent $agent): array
+    {
+        // Existing custom factories may override only makeFromAgent(). Their
+        // driver is authoritative and its configuration may be unavailable.
+        if ((new ReflectionMethod($this, 'makeFromAgent'))->getDeclaringClass()->getName() !== self::class) {
+            return [$this->makeFromAgent($agent), null];
+        }
+
+        return $this->resolveFromAgent($agent);
+    }
+
+    /** @return array{LLMDriverInterface, LLMDriverConfiguration} */
+    private function resolveFromAgent(Agent $agent): array
     {
         $config = $this->preferences->getEffectiveConfigForAgent($agent);
         if ($config === null) {
