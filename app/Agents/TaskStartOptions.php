@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Spora\Agents;
 
+use Spora\Models\Task;
+
 /**
  * The trailing options of a task start.
  *
@@ -23,5 +25,15 @@ final readonly class TaskStartOptions
         public ?int $userId = null,
         public ?string $effort = null,
         public bool $systemOrigin = false,
+        public ?int $meteringUserId = null,
     ) {}
+
+    public static function forDelegation(Task $parent, int $userId): self
+    {
+        return new self(
+            userId: $userId,
+            systemOrigin: $parent->hasScheduledOrigin(),
+            meteringUserId: $parent->meteringUserId(),
+        );
+    }
 }

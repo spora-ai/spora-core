@@ -11,20 +11,21 @@ use Spora\Models\Task;
  *
  * A scheduled run carries `data.run_id`. Delegated tasks carry
  * `data.system_origin` so they retain the attribution without being treated
- * as the scheduled task by notification handling. That is what tells "a person asked for this"
- * apart from "the platform asked for this", and it is what decides whether
- * an individual can be charged alongside the owner.
+ * as the scheduled task by notification handling. A human follow-up on
+ * either kind carries the sender for that turn separately from the starter.
  */
 final class MeteringContextFactory
 {
     public function forTask(Task $task): MeteringContext
     {
+        $scheduled = $task->hasScheduledOrigin();
+        $userId = $scheduled ? $task->meteringUserId() : $task->triggerUserId();
         return new MeteringContext(
             taskId: (int) $task->id,
             agentId: (int) $task->agent_id,
             principalId: (int) $task->principal_id,
-            triggerUserId: $this->isSystemRun($task) || $task->trigger_user_id === null ? null : (int) $task->trigger_user_id,
-            isSystemRun: $this->isSystemRun($task),
+            triggerUserId: $userId,
+            isSystemRun: $scheduled && $userId === null,
         );
     }
 
@@ -40,10 +41,4 @@ final class MeteringContextFactory
         return $task === null ? null : $this->forTask($task);
     }
 
-    private function isSystemRun(Task $task): bool
-    {
-        $data = $task->data;
-
-        return is_array($data) && (isset($data['run_id']) || ($data['system_origin'] ?? false) === true);
-    }
 }

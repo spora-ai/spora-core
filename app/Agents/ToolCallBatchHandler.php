@@ -340,7 +340,7 @@ final class ToolCallBatchHandler
             // tool-managed state (TodoTool writes `data.todos`,
             // SubAgentTool writes `data.spawned_sub_task_ids`, etc.)
             // without waiting for the slow detail poll.
-            'data' => $task->data,
+            'data' => $task->publicData(),
         ];
 
         // Surface pending question batches on the Mercure event so the

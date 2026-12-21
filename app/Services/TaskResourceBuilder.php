@@ -207,7 +207,7 @@ final class TaskResourceBuilder
         // Mercure payloads go through `taskResource()` directly and
         // must NOT carry these fields, so the list view stays minimal
         // and the action-level wire shapes don't drift.
-        $resource['data'] = $task->data;
+        $resource['data'] = $task->publicData();
 
         // The user who sent this task — chat surfaces name them above
         // their messages. Detail-only like `data`/`pending_questions`

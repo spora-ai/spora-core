@@ -211,8 +211,11 @@ final class Orchestrator implements OrchestratorInterface
         $agent = Agent::findOrFail($agentId);
 
         $taskData = $options->runId !== null ? ['run_id' => $options->runId] : [];
-        if ($options->systemOrigin) {
+        if ($options->systemOrigin && !($this->usageMeter instanceof NullUsageMeter)) {
             $taskData['system_origin'] = true;
+            if ($options->meteringUserId !== null) {
+                $taskData['metering_user_id'] = $options->meteringUserId;
+            }
         }
 
         // Migration 0073 split the old conflated user_id into two:
@@ -329,6 +332,11 @@ final class Orchestrator implements OrchestratorInterface
             }
 
             $resolvedEffort = $this->resolveEffort(Agent::findOrFail($task->agent_id), $effort);
+
+            // Only a new prompt changes who requested the work. Retries and
+            // approval resumes keep the same turn. Never change the schedule
+            // or the original trigger used for credential resolution.
+            $task->beginMeteredTurn($this->usageMeter instanceof NullUsageMeter ? null : $userId);
 
             if ($task->status === 'RUNNING') {
                 $this->appendHistoryWithinTransaction(
