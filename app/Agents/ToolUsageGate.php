@@ -128,19 +128,21 @@ final class ToolUsageGate
 
         // Older tools resolve through the owner's user ID. Where the two
         // cascades disagree, we cannot tell which credentials a tool used.
-        if ($principal->ownerUserId === null) {
-            return $source;
+        if ($principal->ownerUserId !== null) {
+            // The legacy lookup materialises missing user principals. Metering
+            // must never do that, even when a group owner has no personal agent.
+            if ($principal->type !== Principal::TYPE_USER && !Principal::where('type', Principal::TYPE_USER)
+                ->where('user_id', $principal->ownerUserId)->exists()) {
+                return 'unknown';
+            }
+
+            $legacy = $config->getEffectiveSettingsWithSource($toolClass, $agentId, $principal->ownerUserId);
+            if ($source !== $this->classifyCredentials($keys, $legacy)) {
+                $source = 'unknown';
+            }
         }
 
-        // The legacy lookup materialises missing user principals. Metering
-        // must never do that, even when a group owner has no personal agent.
-        if ($principal->type !== Principal::TYPE_USER && !Principal::where('type', Principal::TYPE_USER)
-            ->where('user_id', $principal->ownerUserId)->exists()) {
-            return 'unknown';
-        }
-
-        $legacy = $config->getEffectiveSettingsWithSource($toolClass, $agentId, $principal->ownerUserId);
-        return $source === $this->classifyCredentials($keys, $legacy) ? $source : 'unknown';
+        return $source;
     }
 
     /**
