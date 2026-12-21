@@ -250,27 +250,36 @@ class NotificationService implements NotificationServiceInterface
                 'created_at' => $now,
             ]);
             $notification->save();
-            if ($this->dispatcher !== null) {
-                $event = new NotificationCreatedEvent($notification);
-                try {
-                    $this->dispatcher->dispatch($event);
-                } catch (Throwable $e) {
-                    // A plugin failure must not interrupt notification delivery.
-                    try {
-                        $this->logger->warning('Notification listener failed', ['exception_class' => $e::class]);
-                    } catch (Throwable) {
-                        // An unavailable log sink must not block other recipients either.
-                    }
-                }
-                // A later listener may fail after an earlier one already queued delivery.
-                if ($event->scheduledEmailHandled()) {
-                    $handled[] = $userId;
-                }
+            if ($this->dispatchCreated($notification)) {
+                $handled[] = $userId;
             }
             $rows[$userId] = $notification;
         }
 
         return $rows;
+    }
+
+    /** Whether a listener accepted this recipient's scheduled email. */
+    private function dispatchCreated(Notification $notification): bool
+    {
+        if ($this->dispatcher === null) {
+            return false;
+        }
+
+        $event = new NotificationCreatedEvent($notification);
+        try {
+            $this->dispatcher->dispatch($event);
+        } catch (Throwable $e) {
+            // Neither a plugin failure nor an unavailable log sink may block other recipients.
+            try {
+                $this->logger->warning('Notification listener failed', ['exception_class' => $e::class]);
+            } catch (Throwable) {
+                // Continue with the delivery decision already made.
+            }
+        }
+
+        // A later listener may fail after an earlier one already queued delivery.
+        return $event->scheduledEmailHandled();
     }
 
     /** @param list<int> $handled */

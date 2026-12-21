@@ -82,17 +82,22 @@ final class NotificationSubscriptionService
             ->whereIn('user_id', $visible)
             ->whereIn('user_id', Capsule::table('principals')->select('user_id')->where('type', Principal::TYPE_USER))
             ->whereNotIn('user_id', $optedOut)
-            // An older worker can reinsert a deleted principal subscription during an upgrade.
-            ->whereNotExists(static function (Builder $query): void {
-                $query->selectRaw('1')->from('notification_subscription_opt_outs as o')
-                    ->whereColumn('o.user_id', 'notification_subscriptions.user_id')
-                    ->whereColumn('o.target_type', 'notification_subscriptions.target_type')
-                    ->whereColumn('o.target_id', 'notification_subscriptions.target_id');
-            })
+            ->whereNotExists($this->matchingOptOut())
             ->distinct()
             ->pluck('user_id')
             ->map(static fn($id): int => (int) $id)
             ->all();
+    }
+
+    /** A legacy writer can reinsert a subscription during an upgrade. Hide it in both delivery and the API. */
+    private function matchingOptOut(): Closure
+    {
+        return static function (Builder $query): void {
+            $query->selectRaw('1')->from('notification_subscription_opt_outs as o')
+                ->whereColumn('o.user_id', 'notification_subscriptions.user_id')
+                ->whereColumn('o.target_type', 'notification_subscriptions.target_type')
+                ->whereColumn('o.target_id', 'notification_subscriptions.target_id');
+        };
     }
 
     private function taskTargets(Task $task): Closure
@@ -103,32 +108,34 @@ final class NotificationSubscriptionService
         };
     }
 
-    /** Seed defaults once. An empty subscription list can also mean everyone opted out. */
-    public function ensureDefaultSubscribersExist(Task $task): void
+    private function needsDefaults(Task $task): bool
     {
         // Only a principal marker represents initialized defaults. An emptied
         // agent subscription must not suppress the other members' first run.
         $principalTarget = ['target_type' => NotificationSubscription::TARGET_PRINCIPAL, 'target_id' => (int) $task->principal_id];
-        if (Capsule::table('notification_subscription_targets')->where($principalTarget)->exists()
-            || Capsule::table('notification_subscriptions')->where($this->taskTargets($task))->exists()
-        ) {
+        return Capsule::table('notification_subscription_targets')->where($principalTarget)->doesntExist()
+            && Capsule::table('notification_subscriptions')
+                ->where($this->taskTargets($task))
+                ->whereNotExists($this->matchingOptOut())
+                ->doesntExist();
+    }
+
+    /** Seed defaults once. An empty subscription list can also mean everyone opted out. */
+    public function ensureDefaultSubscribersExist(Task $task): void
+    {
+        if (!$this->needsDefaults($task)) {
             return;
         }
 
-        $principal = Principal::find((int) $task->principal_id);
-        if ($principal === null) {
-            return;
-        }
-
-        $userIds = $this->defaultUserIdsForPrincipal($principal);
-        if ($userIds === []) {
-            return;
-        }
-
-        Capsule::connection()->transaction(function () use ($task, $userIds): void {
-            $this->lockPrincipalTarget(NotificationSubscription::TARGET_PRINCIPAL, (int) $task->principal_id);
+        Capsule::connection()->transaction(function () use ($task): void {
+            $principal = $this->lockPrincipalTarget(NotificationSubscription::TARGET_PRINCIPAL, (int) $task->principal_id);
+            // An agent subscription can arrive between the fast path and the principal lock.
+            if ($principal === null || !$this->needsDefaults($task)) {
+                return;
+            }
+            $userIds = $this->defaultUserIdsForPrincipal($principal);
             // Only the dispatcher that creates the marker may seed defaults.
-            if ($this->markTargetInitialized(NotificationSubscription::TARGET_PRINCIPAL, (int) $task->principal_id) === 0) {
+            if ($userIds === [] || $this->markTargetInitialized(NotificationSubscription::TARGET_PRINCIPAL, (int) $task->principal_id) === 0) {
                 return;
             }
             $excluded = Capsule::table('notification_subscription_opt_outs')
@@ -208,11 +215,19 @@ final class NotificationSubscriptionService
         ]);
     }
 
-    private function lockPrincipalTarget(string $targetType, int $targetId): void
+    /** Serialize both kinds of subscription with the principal's first dispatch. */
+    private function lockPrincipalTarget(string $targetType, int $targetId): ?Principal
     {
-        if ($targetType === NotificationSubscription::TARGET_PRINCIPAL) {
-            Principal::where('id', $targetId)->lockForUpdate()->first();
+        if (Capsule::connection()->getDriverName() === 'sqlite') {
+            // SQLite ignores FOR UPDATE. Acquire its writer lock before the first read.
+            Capsule::connection()->statement('UPDATE notification_subscription_targets SET target_id = target_id WHERE 1 = 0');
         }
+
+        $principalId = $targetType === NotificationSubscription::TARGET_AGENT
+            ? Capsule::table('agents')->where('id', $targetId)->lockForUpdate()->value('principal_id')
+            : $targetId;
+
+        return Principal::where('id', $principalId)->lockForUpdate()->first();
     }
 
     /**
@@ -222,6 +237,7 @@ final class NotificationSubscriptionService
     {
         return NotificationSubscription::query()
             ->where('user_id', $userId)
+            ->whereNotExists($this->matchingOptOut())
             ->orderBy('target_type')
             ->orderBy('target_id')
             ->get();
