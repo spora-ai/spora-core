@@ -68,19 +68,19 @@ it('checks transfer into the destination after ownership authorization', functio
 
 final class AdmissionDeniedTestController
 {
-    public function handle(): \Symfony\Component\HttpFoundation\Response
+    public function handle(): Symfony\Component\HttpFoundation\Response
     {
         throw new AgentAdmissionDeniedException('Admission denied.');
     }
 }
 
 it('returns a structured forbidden response for admission refusals', function (): void {
-    $container = (new \DI\ContainerBuilder())->build();
+    $container = (new DI\ContainerBuilder())->build();
     $container->set(AdmissionDeniedTestController::class, new AdmissionDeniedTestController());
-    $router = new \Spora\Core\Router($container, static function ($routes): void {
+    $router = new Spora\Core\Router($container, static function ($routes): void {
         $routes->addRoute('POST', '/agent', [AdmissionDeniedTestController::class, 'handle']);
     });
-    $response = $router->dispatch(\Symfony\Component\HttpFoundation\Request::create('/agent', 'POST'));
+    $response = $router->dispatch(Symfony\Component\HttpFoundation\Request::create('/agent', 'POST'));
     expect($response->getStatusCode())->toBe(403)
         ->and(json_decode((string) $response->getContent(), true)['error']['code'])->toBe('AGENT_ADMISSION_DENIED');
 });
