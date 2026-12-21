@@ -162,6 +162,8 @@ final class AgentTransferController
             return $this->principalService->transferAgent($agentId, $targetPrincipalId, $callerUserId);
         } catch (UnauthorizedTransferException $e) {
             return $this->forbidden('FORBIDDEN', $e->getMessage());
+        } catch (\Spora\Services\Exceptions\AgentAdmissionDeniedException $e) {
+            throw $e;
         } catch (RuntimeException $e) {
             return $this->notFound('NOT_FOUND', $e->getMessage());
         }

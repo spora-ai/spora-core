@@ -566,7 +566,7 @@ describe('ConversationCompactor', function (): void {
         }
 
         $factory = Mockery::mock(DriverFactory::class);
-        $factory->allows('makeFromAgent')->andReturn(compactionDriver());
+        $factory->allows('makeFromAgentWithConfig')->andReturn([compactionDriver(), (new LLMDriverConfiguration())->forceFill(['id' => 42])]);
 
         $meter = Mockery::mock(UsageMeterInterface::class);
         $meter->allows('evaluate')->andReturn(null);

@@ -83,7 +83,7 @@ test('TickPhaseRunner persists contentBlocks and Usage into the DB', function ()
     );
 
     $driverFactory = Mockery::mock(DriverFactory::class);
-    $driverFactory->allows('makeFromAgent')->andReturn($driver);
+    $driverFactory->allows('makeFromAgentWithConfig')->andReturn([$driver, (new \Spora\Models\LLMDriverConfiguration())->forceFill(['id' => 42])]);
 
     $orchestrator = new Orchestrator(
         $driverFactory,

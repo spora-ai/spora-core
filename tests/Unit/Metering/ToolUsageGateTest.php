@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Unit\Metering;
 
 use Psr\Log\NullLogger;
+use RuntimeException;
 use Spora\Agents\ToolOperationResolver;
 use Spora\Agents\ToolUsageGate;
 use Spora\Metering\MeteringContextFactory;
@@ -125,4 +126,43 @@ it('has no scope for a task that does not exist', function (): void {
     );
 
     expect($scope)->toBeNull();
+});
+
+it('classifies the credential source independently of other tool settings', function (): void {
+    [$agent, $task] = toolUsageGateSeed();
+    $tool = new \Tests\Unit\Tools\AcmeStandaloneTool();
+    $config = new \Spora\Services\ToolConfigService(
+        new \Spora\Core\SecurityManager(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)),
+        new \Monolog\Logger('metering-test'),
+        [$tool::class],
+    );
+    $principal = new \Spora\Services\PrincipalContext(
+        (int) $task->principal_id,
+        \Spora\Models\Principal::TYPE_USER,
+        (int) $task->trigger_user_id,
+        (int) $task->trigger_user_id,
+    );
+    $meter = new StubUsageMeter();
+    $gate = new ToolUsageGate(
+        new MeteringGuard($meter),
+        new MeteringContextFactory(),
+        new ToolOperationResolver(),
+        $config,
+    );
+    $config->putGlobalSettings($tool::class, ['api_key' => 'installation-secret']);
+    $config->putPrincipalSettings($tool::class, (int) $task->principal_id, ['retries' => '7']);
+    $scope = $gate->scopeFor((int) $task->id, 'acme_standalone', $tool::class, $tool, [], (int) $agent->id, $principal);
+    expect($scope->credentialSource)->toBe('installation');
+
+    $config->putPrincipalSettings($tool::class, (int) $task->principal_id, ['api_key' => 'principal-secret']);
+    $scope = $gate->scopeFor((int) $task->id, 'acme_standalone', $tool::class, $tool, [], (int) $agent->id, $principal);
+    expect($scope->credentialSource)->toBe('principal');
+    $gate->enforce($scope);
+    $gate->record($scope, true);
+    $subject = $meter->evaluations[0][1];
+    if (!$subject instanceof \Spora\Metering\ToolSubject) {
+        throw new RuntimeException('Expected a tool subject.');
+    }
+    expect($subject->credentialSource)->toBe('principal')
+        ->and($meter->toolUsage[0][1]->credentialSource)->toBe('principal');
 });

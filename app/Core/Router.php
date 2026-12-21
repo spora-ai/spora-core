@@ -13,6 +13,7 @@ use Psr\Container\ContainerInterface;
 use ReflectionMethod;
 use ReflectionNamedType;
 use Spora\I18n\Translator;
+use Spora\Services\Exceptions\AgentAdmissionDeniedException;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -38,16 +39,22 @@ final class Router
 
         $routeInfo = $this->dispatcher->dispatch($method, $path);
 
-        $response = match ($routeInfo[0]) {
-            Dispatcher::NOT_FOUND          => $this->notFound(),
-            Dispatcher::METHOD_NOT_ALLOWED => $this->methodNotAllowed($routeInfo[1]),
-            Dispatcher::FOUND              => $this->handleFound(
-                $request,
-                $routeInfo[1],
-                $routeInfo[2],
-            ),
-            default                        => $this->notFound(),
-        };
+        try {
+            $response = match ($routeInfo[0]) {
+                Dispatcher::NOT_FOUND          => $this->notFound(),
+                Dispatcher::METHOD_NOT_ALLOWED => $this->methodNotAllowed($routeInfo[1]),
+                Dispatcher::FOUND              => $this->handleFound(
+                    $request,
+                    $routeInfo[1],
+                    $routeInfo[2],
+                ),
+                default => $this->notFound(),
+            };
+        } catch (AgentAdmissionDeniedException $e) {
+            $response = new JsonResponse([
+                'error' => ['code' => 'AGENT_ADMISSION_DENIED', 'message' => $e->getMessage()],
+            ], Response::HTTP_FORBIDDEN);
+        }
 
         return $this->translateErrorMessage($response);
     }

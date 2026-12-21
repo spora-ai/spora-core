@@ -78,7 +78,10 @@ final class HandoverService implements HandoverServiceInterface
             userPrompt: $summary,
             maxSteps: (int) ($targetAgent->max_steps ?? 10),
             parentTaskId: $source->id,
-            options: new TaskStartOptions(userId: $userId),
+            options: new TaskStartOptions(
+                userId: $userId,
+                systemOrigin: isset($source->data['run_id']) || ($source->data['system_origin'] ?? false) === true,
+            ),
         );
 
         // The source keeps running — the target's task is a background

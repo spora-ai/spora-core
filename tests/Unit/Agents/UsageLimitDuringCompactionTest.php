@@ -91,7 +91,7 @@ it('fails the task with USAGE_LIMIT_REACHED when the recovery compaction hits a 
     $driver->allows('supportsImageInput')->andReturn(false);
 
     $factory = Mockery::mock(DriverFactory::class);
-    $factory->allows('makeFromAgent')->andReturn($driver);
+    $factory->allows('makeFromAgentWithConfig')->andReturn([$driver, (new LLMDriverConfiguration())->forceFill(['id' => 42])]);
 
     // The agent's turn is allowed; the compaction that follows is not.
     $meter = new StubUsageMeter();

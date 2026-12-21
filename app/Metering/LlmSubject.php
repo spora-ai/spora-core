@@ -16,6 +16,9 @@ final readonly class LlmSubject implements MeteringSubject
     public function __construct(
         public string $provider,
         public string $model,
+        public ?int $llmConfigId = null,
+        public int $contextWindow = 0,
+        public int $maxTokens = 0,
     ) {}
 
     public function kind(): string

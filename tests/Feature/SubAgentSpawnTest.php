@@ -1476,3 +1476,41 @@ describe('SubAgentService::spawn', function (): void {
         expect($toolMessages)->toHaveCount(2);
     });
 });
+
+it('carries the scheduled run through sub-agent and handover starts', function (): void {
+    $seed = subAgentSeedAgents();
+    $principalId = createUserPrincipalPublic($seed['userId']);
+    $parent = Task::create([
+        'agent_id' => $seed['parentAgentId'],
+        'principal_id' => $principalId,
+        'trigger_user_id' => $seed['userId'],
+        'status' => 'RUNNING',
+        'user_prompt' => 'scheduled',
+        'step_count' => 0,
+        'max_steps' => 10,
+        'data' => ['run_id' => 123],
+    ]);
+    $child = Task::create([
+        'agent_id' => $seed['childAgentId'],
+        'principal_id' => $principalId,
+        'parent_task_id' => $parent->id,
+        'status' => 'QUEUED',
+        'user_prompt' => 'child',
+        'step_count' => 0,
+        'max_steps' => 10,
+        'data' => ['run_id' => 123],
+    ]);
+    $orchestrator = Mockery::mock(OrchestratorInterface::class);
+    $orchestrator->expects('start')->twice()->andReturnUsing(
+        function (int $agentId, string $prompt, int $maxSteps, ?int $parentTaskId, ?\Spora\Agents\TaskStartOptions $options) use ($child, $parent, $seed): Task {
+            expect($parentTaskId)->toBe((int) $parent->id)
+                ->and($options->runId)->toBeNull()
+                ->and($options->systemOrigin)->toBeTrue()
+                ->and($options->userId)->toBe($seed['userId']);
+            return $child;
+        },
+    );
+    $factory = static fn(): OrchestratorInterface => $orchestrator;
+    (new SubAgentService($factory))->spawn((int) $parent->id, $seed['childAgentId'], 'child', $seed['userId']);
+    (new HandoverService($factory))->handover((int) $parent->id, $seed['childAgentId'], 'handover', $seed['userId']);
+});

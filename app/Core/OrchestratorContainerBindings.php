@@ -38,6 +38,7 @@ use Spora\Plugins\PluginLoader;
 use Spora\Scheduling\DueWorkDispatcher;
 use Spora\Scheduling\DueWorkProviderRegistry;
 use Spora\Search\SearchProviderRegistry;
+use Spora\Services\AgentAdmissionPolicy;
 use Spora\Services\AgentPictures\AgentPictureService;
 use Spora\Services\AgentServiceInterface;
 use Spora\Services\AgentStepCap;
@@ -458,7 +459,7 @@ final class OrchestratorContainerBindings
             },
 
             AgentTemplateAgentCreator::class => static function (ContainerInterface $c): AgentTemplateAgentCreator {
-                return new AgentTemplateAgentCreator($c->get(AgentStepCap::class));
+                return new AgentTemplateAgentCreator($c->get(AgentStepCap::class), $c->get(AgentAdmissionPolicy::class));
             },
 
             AgentTemplateAgentUpdater::class => static function (ContainerInterface $c): AgentTemplateAgentUpdater {

@@ -18,5 +18,6 @@ final readonly class ToolUsage
         public string $toolClass,
         public ?string $operation,
         public bool $succeeded,
+        public ?string $credentialSource = null,
     ) {}
 }

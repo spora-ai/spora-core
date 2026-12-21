@@ -18,6 +18,7 @@ final readonly class ToolSubject implements MeteringSubject
         public string $toolName,
         public string $toolClass,
         public ?string $operation,
+        public ?string $credentialSource = null,
     ) {}
 
     public function kind(): string

@@ -19,6 +19,7 @@ final readonly class LlmUsage
         public Usage $usage,
         public string $provider,
         public string $model,
+        public ?int $llmConfigId = null,
     ) {}
 
     public function inputTokens(): int

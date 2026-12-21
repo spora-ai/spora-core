@@ -116,6 +116,7 @@ use Spora\Http\UserProfileController;
 use Spora\I18n\Translator;
 use Spora\Plugins\PluginLoader;
 use Spora\Security\CsrfTokenService;
+use Spora\Services\AgentAdmissionPolicy;
 use Spora\Services\AgentFavoriteService;
 use Spora\Services\AgentFavoriteServiceInterface;
 use Spora\Services\AgentManifest;
@@ -468,6 +469,8 @@ final class ContainerDefinitions
                 );
             },
 
+            AgentAdmissionPolicy::class => static fn(): AgentAdmissionPolicy => new AgentAdmissionPolicy(),
+
             PrincipalResolver::class => static fn(): PrincipalResolver => new PrincipalResolver(),
 
             PrincipalLocationService::class => static fn(): PrincipalLocationService => new PrincipalLocationService(),
@@ -475,6 +478,7 @@ final class ContainerDefinitions
             PrincipalService::class => static function (ContainerInterface $c): PrincipalService {
                 return new PrincipalService(
                     $c->get(PrincipalResolver::class),
+                    $c->get(AgentAdmissionPolicy::class),
                 );
             },
 
@@ -893,6 +897,7 @@ final class ContainerDefinitions
                     $c->get(AgentPrincipalService::class),
                     $c->get(EffortService::class),
                     $c->get(AgentStepCap::class),
+                    $c->get(AgentAdmissionPolicy::class),
                 );
             },
 

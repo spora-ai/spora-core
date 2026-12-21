@@ -156,7 +156,7 @@ it('fails a task that is waiting for its sub-agents when a limit is reached', fu
     $driver->allows('supportsImageInput')->andReturn(false);
 
     $factory = Mockery::mock(DriverFactory::class);
-    $factory->allows('makeFromAgent')->andReturn($driver);
+    $factory->allows('makeFromAgentWithConfig')->andReturn([$driver, (new LLMDriverConfiguration())->forceFill(['id' => 42])]);
 
     // The LLM turn is allowed, the first tool is allowed, the second is not.
     $meter = new StubUsageMeter();

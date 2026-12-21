@@ -22,5 +22,6 @@ final readonly class TaskStartOptions
         public array $mediaIds = [],
         public ?int $userId = null,
         public ?string $effort = null,
+        public bool $systemOrigin = false,
     ) {}
 }

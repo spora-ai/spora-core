@@ -95,7 +95,7 @@ it('resumes the parent when a child reaches a usage limit', function (): void {
     $driver->allows('supportsImageInput')->andReturn(false);
 
     $factory = Mockery::mock(DriverFactory::class);
-    $factory->allows('makeFromAgent')->andReturn($driver);
+    $factory->allows('makeFromAgentWithConfig')->andReturn([$driver, (new LLMDriverConfiguration())->forceFill(['id' => 42])]);
 
     // The resume writes the child's answer into the parent's history.
     $parentOrchestrator = Mockery::mock(OrchestratorInterface::class);

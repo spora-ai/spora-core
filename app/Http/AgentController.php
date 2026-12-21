@@ -352,7 +352,7 @@ final class AgentController
                 }
 
                 return $patched;
-            });
+            }, 3);
         } catch (EditPermissionLostException) {
             return $this->error('FORBIDDEN', self::MSG_EDIT_FORBIDDEN, Response::HTTP_FORBIDDEN);
         }

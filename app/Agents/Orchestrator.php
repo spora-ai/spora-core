@@ -194,6 +194,7 @@ final class Orchestrator implements OrchestratorInterface
             new MeteringGuard($this->usageMeter, $config->logger),
             $this->meteringContextFactory,
             $this->toolOperations,
+            $config->toolConfigService,
         );
         $this->toolCallExecutor      = new ToolCallExecutor($this, $this->toolOperations);
         $this->agentDecisionProcessor = new AgentDecisionProcessor($this);
@@ -210,6 +211,9 @@ final class Orchestrator implements OrchestratorInterface
         $agent = Agent::findOrFail($agentId);
 
         $taskData = $options->runId !== null ? ['run_id' => $options->runId] : [];
+        if ($options->systemOrigin) {
+            $taskData['system_origin'] = true;
+        }
 
         // Migration 0073 split the old conflated user_id into two:
         // - `tasks.principal_id` — the owning principal. Drives visibility and
@@ -620,8 +624,10 @@ final class Orchestrator implements OrchestratorInterface
         $toolName  = $attrs !== [] ? $attrs[0]->newInstance()->name : get_class($toolInstance);
         $toolClass = get_class($toolInstance);
 
-        // Building the scope costs a query, so an install without a metering
-        // plugin skips it.
+        // Resolve the task's principal before building the metering scope.
+        $resolver = $this->principalResolver ?? new PrincipalResolver();
+        $context = $resolver->resolveForToolExecute($agentId, $taskId);
+        // The gate skips its extra queries when no meter is installed.
         $usageScope = $this->toolUsageGate->scopeFor(
             $taskId,
             $toolName,
@@ -629,13 +635,12 @@ final class Orchestrator implements OrchestratorInterface
             $toolInstance,
             $arguments,
             $agentId,
+            $context,
         );
 
-        $resolver = $this->principalResolver ?? new PrincipalResolver();
         // The task being executed, not the agent's newest one: a shared
         // agent's latest task may belong to another member, and a tool
         // that acts on the caller's behalf must not borrow their identity.
-        $context  = $resolver->resolveForToolExecute($agentId, $taskId);
 
         // Arguments may contain PII — they stay on the debug channel; the
         // error paths below omit them.

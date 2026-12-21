@@ -9,9 +9,9 @@ use Spora\Models\Task;
 /**
  * Builds a {@see MeteringContext} from a task.
  *
- * A scheduled run is a task whose `data` carries a `run_id` — the marker
- * {@see \Spora\Agents\Orchestrator::start()} writes for a run the platform
- * started rather than a user. That is what tells "a person asked for this"
+ * A scheduled run carries `data.run_id`. Delegated tasks carry
+ * `data.system_origin` so they retain the attribution without being treated
+ * as the scheduled task by notification handling. That is what tells "a person asked for this"
  * apart from "the platform asked for this", and it is what decides whether
  * an individual can be charged alongside the owner.
  */
@@ -23,7 +23,7 @@ final class MeteringContextFactory
             taskId: (int) $task->id,
             agentId: (int) $task->agent_id,
             principalId: (int) $task->principal_id,
-            triggerUserId: $task->trigger_user_id === null ? null : (int) $task->trigger_user_id,
+            triggerUserId: $this->isSystemRun($task) || $task->trigger_user_id === null ? null : (int) $task->trigger_user_id,
             isSystemRun: $this->isSystemRun($task),
         );
     }
@@ -44,6 +44,6 @@ final class MeteringContextFactory
     {
         $data = $task->data;
 
-        return is_array($data) && isset($data['run_id']);
+        return is_array($data) && (isset($data['run_id']) || ($data['system_origin'] ?? false) === true);
     }
 }

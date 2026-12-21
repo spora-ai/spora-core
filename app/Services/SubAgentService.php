@@ -109,7 +109,10 @@ final class SubAgentService implements SubAgentServiceInterface
                 userPrompt: $prompt,
                 maxSteps: (int) ($targetAgent->max_steps ?? 10),
                 parentTaskId: $parent->id,
-                options: new TaskStartOptions(userId: $userId),
+                options: new TaskStartOptions(
+                    userId: $userId,
+                    systemOrigin: isset($parent->data['run_id']) || ($parent->data['system_origin'] ?? false) === true,
+                ),
             );
         } catch (Throwable $e) {
             $recovered = Task::where('parent_task_id', $parent->id)

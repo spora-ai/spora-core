@@ -47,6 +47,24 @@ final class MeteringGuard
         }
     }
 
+    /**
+     * A meter may optionally implement cancelReservation(MeteringContext)
+     * to release a hold after a provider failure. Older meters need no change.
+     */
+    public function cancelReservation(MeteringContext $context): void
+    {
+        $cancel = [$this->meter, 'cancelReservation'];
+        if (!is_callable($cancel)) {
+            return;
+        }
+
+        try {
+            $cancel($context);
+        } catch (Throwable $e) {
+            $this->logFailure('cancelReservation', $context, MeteringSubject::KIND_LLM, $e);
+        }
+    }
+
     public function recordLlmUsage(MeteringContext $context, LlmUsage $usage): void
     {
         try {

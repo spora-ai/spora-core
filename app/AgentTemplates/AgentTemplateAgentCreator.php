@@ -6,6 +6,7 @@ namespace Spora\AgentTemplates;
 
 use Illuminate\Database\Capsule\Manager as Capsule;
 use Spora\Http\Exceptions\AgentPatchValidationException;
+use Spora\Services\AgentAdmissionPolicy;
 use Spora\Services\AgentStepCap;
 
 /**
@@ -21,6 +22,7 @@ final class AgentTemplateAgentCreator
 
     public function __construct(
         private readonly ?AgentStepCap $stepCap = null,
+        private readonly AgentAdmissionPolicy $admission = new AgentAdmissionPolicy(),
     ) {}
 
     /**
@@ -28,6 +30,7 @@ final class AgentTemplateAgentCreator
      */
     public function create(int $principalId, AgentTemplate $template): int
     {
+        $this->admission->authorize($principalId, AgentAdmissionPolicy::CREATE);
         $agent = $template->agent();
         $now = date(self::DATETIME_FORMAT);
         $allowFollowup = (bool) ($agent['allow_followup'] ?? true);

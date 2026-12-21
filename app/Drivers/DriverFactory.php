@@ -56,15 +56,24 @@ class DriverFactory
 
     public function makeFromAgent(Agent $agent): LLMDriverInterface
     {
-        $config = $this->preferences->getEffectiveConfigForAgent($agent);
+        return $this->makeFromAgentWithConfig($agent)[0];
+    }
 
-        if ($config !== null) {
-            return $this->makeDriverFromConfig($config);
+    /**
+     * Resolve once so the metering identity describes the driver actually built.
+     *
+     * @return array{LLMDriverInterface, LLMDriverConfiguration}
+     */
+    public function makeFromAgentWithConfig(Agent $agent): array
+    {
+        $config = $this->preferences->getEffectiveConfigForAgent($agent);
+        if ($config === null) {
+            throw new LlmConfigurationMissingException(
+                'No LLM configuration found for this agent. Set a preferred config or ensure a global default exists.',
+            );
         }
 
-        throw new LlmConfigurationMissingException(
-            'No LLM configuration found for this agent. Set a preferred config or ensure a global default exists.',
-        );
+        return [$this->makeDriverFromConfig($config), $config];
     }
 
     /**
