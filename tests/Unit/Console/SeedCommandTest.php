@@ -61,6 +61,8 @@ function makeSeedTester(?Closure $authFactoryOverride = null, ?Spora\Services\Ag
 
 it('reports a denied core template and allows an explicit seed retry', function (): void {
     TestDatabaseFactory::freshDatabase();
+    // The fresh connection is outside the suite's rollback transaction.
+    TestDatabaseFactory::markWorkerDbDirty();
     $policy = new Spora\Services\AgentAdmissionPolicy(static fn(): string => 'Limit reached');
     $tester = makeSeedTester(admission: $policy);
     $tester->execute([]);

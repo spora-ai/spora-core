@@ -87,6 +87,7 @@ it('seeds on a fresh install', function (): void {
 
 it('rolls back a denied fresh seed and can retry setup after the policy is fixed', function (): void {
     TestDatabaseFactory::freshDatabase();
+    TestDatabaseFactory::markWorkerDbDirty();
     $policy = new Spora\Services\AgentAdmissionPolicy(static fn(): string => 'Limit reached');
     $tester = makeSetupTester($policy);
     $tester->execute([]);
