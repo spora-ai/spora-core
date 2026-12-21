@@ -5,11 +5,16 @@ declare(strict_types=1);
 namespace Spora\Services;
 
 use Illuminate\Support\Carbon;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use Spora\Core\Config;
 use Spora\Core\RequestOrigin;
+use Spora\Events\NotificationCreatedEvent;
 use Spora\Models\Notification;
 use Spora\Models\Task;
 use Spora\Models\User;
+use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
+use Throwable;
 
 /**
  * Creates notification records and publishes real-time events via Mercure.
@@ -22,6 +27,8 @@ class NotificationService implements NotificationServiceInterface
         private readonly Config $config,
         private readonly ?SystemMailer $systemMailer = null,
         private readonly ?NotificationSubscriptionService $subscriptions = null,
+        private readonly ?EventDispatcherInterface $dispatcher = null,
+        private readonly LoggerInterface $logger = new NullLogger(),
     ) {}
 
     public function notifyTaskCompleted(Task $task): void
@@ -122,12 +129,13 @@ class NotificationService implements NotificationServiceInterface
 
     public function notifyScheduledRunCompleted(int $runId, Task $task): void
     {
+        $handled = [];
         $rows = $this->fanOutForTask($task, [
             'type'  => 'scheduled_run_completed',
             'title' => 'Scheduled run completed',
             'body'  => $task->user_prompt,
             'data'  => ['run_id' => $runId, 'task_id' => $task->id, 'agent_id' => $task->agent_id],
-        ]);
+        ], $handled);
 
         foreach ($rows as $userId => $notification) {
             $this->mercure->publishToUser(
@@ -135,6 +143,7 @@ class NotificationService implements NotificationServiceInterface
                 ['event' => 'notification', 'type' => 'scheduled_run_completed', 'notification' => $this->toResource($notification)],
             );
         }
+        $this->sendEmailForScheduledRun($task, $handled);
     }
 
     public function notifyTaskOrphaned(Task $task): void
@@ -215,9 +224,10 @@ class NotificationService implements NotificationServiceInterface
      * where PrincipalResolver returns [].
      *
      * @param array{type: string, title: string, body: string|null, data: array|null} $payload
+     * @param list<int> $handled Scheduled email recipients accepted by a listener.
      * @return array<int, Notification>
      */
-    private function fanOutForTask(Task $task, array $payload): array
+    private function fanOutForTask(Task $task, array $payload, array &$handled = []): array
     {
         $userIds = $this->principalResolver->visibleUserIds($task->principalOwnerId());
         if ($userIds === []) {
@@ -240,13 +250,27 @@ class NotificationService implements NotificationServiceInterface
                 'created_at' => $now,
             ]);
             $notification->save();
+            if ($this->dispatcher !== null) {
+                $event = new NotificationCreatedEvent($notification);
+                try {
+                    $this->dispatcher->dispatch($event);
+                } catch (Throwable $e) {
+                    // A plugin failure must not interrupt notification delivery.
+                    $this->logger->warning('Notification listener failed', ['exception_class' => $e::class]);
+                }
+                // A later listener may fail after an earlier one already queued delivery.
+                if ($event->scheduledEmailHandled()) {
+                    $handled[] = $userId;
+                }
+            }
             $rows[$userId] = $notification;
         }
 
         return $rows;
     }
 
-    public function sendEmailForScheduledRun(Task $task): void
+    /** @param list<int> $handled */
+    public function sendEmailForScheduledRun(Task $task, array $handled = []): void
     {
         // Default-on: feature ships enabled. Operators opt out via
         // SPORA_NOTIFICATIONS_EMAIL_ENABLED=false in .env.
@@ -262,7 +286,7 @@ class NotificationService implements NotificationServiceInterface
         // silently dropped emails for group-owned runs (a `type=group`
         // principal has `user_id IS NULL` per the XOR invariant in
         // `Principal::validateXor()`).
-        $recipients = $this->subscriptions->resolveRecipientsForTask($task);
+        $recipients = array_diff($this->subscriptions->resolveRecipientsForTask($task), $handled);
         if ($recipients === []) {
             return;
         }

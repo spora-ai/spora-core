@@ -267,6 +267,8 @@ final class OrchestratorContainerBindings
                     $c->get(Config::class),
                     $c->get(SystemMailer::class),
                     $c->get(NotificationSubscriptionService::class),
+                    $c->get('event_dispatcher'),
+                    $c->get(LoggerInterface::class),
                 );
             },
 

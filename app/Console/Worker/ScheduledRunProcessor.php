@@ -509,7 +509,6 @@ final class ScheduledRunProcessor
         });
 
         $this->notificationService->notifyScheduledRunCompleted($run->id, $task);
-        $this->notificationService->sendEmailForScheduledRun($task);
 
         $taskData = [
             'id'          => $task->id,
