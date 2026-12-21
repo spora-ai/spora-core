@@ -79,7 +79,7 @@ final class AgentPrincipalService implements AgentPrincipalServiceInterface
             $this->pruneHandoverAllowlist((int) $agent->id, $targetPrincipalId);
 
             return $agent;
-        }, 3);
+        }, $this->principalService->admissionPolicy()->attempts());
     }
 
     /**

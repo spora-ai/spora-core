@@ -38,6 +38,11 @@ final class PrincipalService
         private readonly AgentAdmissionPolicy $admission = new AgentAdmissionPolicy(),
     ) {}
 
+    public function admissionPolicy(): AgentAdmissionPolicy
+    {
+        return $this->admission;
+    }
+
     /**
      * Get the principal for the given user, creating the row if missing.
      * Idempotent: callers may invoke this on every request without locking.
@@ -168,7 +173,7 @@ final class PrincipalService
 
                 return $agent;
             },
-            3,
+            $this->admission->attempts(),
         );
     }
 

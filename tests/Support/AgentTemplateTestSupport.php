@@ -33,7 +33,7 @@ function makeToolsPluginLoader(): PluginLoader
  * Wires the importer with the same tool_classes set ContainerDefinitions
  * registers so the importer's plugin-missing detection sees the core tools.
  */
-function makeImporter(): AgentTemplateImporter
+function makeImporter(?Spora\Services\AgentAdmissionPolicy $admission = null): AgentTemplateImporter
 {
     $key      = random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES);
     $security = new Spora\Core\SecurityManager($key);
@@ -50,7 +50,7 @@ function makeImporter(): AgentTemplateImporter
     $paths = new Paths(BASE_PATH);
     $settingsApplier = new AgentTemplateSettingsApplier($toolConfig, null);
     $toolsApplier = new AgentTemplateToolsApplier($toolConfig, $settingsApplier);
-    $agentCreator = new AgentTemplateAgentCreator();
+    $agentCreator = new AgentTemplateAgentCreator(admission: $admission ?? new Spora\Services\AgentAdmissionPolicy());
 
     return new AgentTemplateImporter(
         $toolConfig,

@@ -11,6 +11,7 @@ use Spora\AgentTemplates\Exceptions\AgentTemplateNotFoundException;
 use Spora\Models\Agent;
 use Spora\Plugins\PluginLoader;
 use Spora\Plugins\PluginMetadata;
+use Spora\Services\AgentAdmissionPolicy;
 use Spora\Services\AgentPictures\AgentPictureService;
 use Spora\Services\EffortService;
 use Spora\Services\PrincipalResolver;
@@ -54,6 +55,11 @@ final class AgentTemplateImporter
         private readonly ?AgentPictureService $pictureService = null,
         private readonly ?EffortService $effortService = null,
     ) {}
+
+    public function admissionPolicy(): AgentAdmissionPolicy
+    {
+        return $this->agentCreator->admissionPolicy();
+    }
 
     /**
      * Look up a built-in template by id and apply it. Resolves against the
@@ -164,7 +170,7 @@ final class AgentTemplateImporter
                     : [];
                 return [$agentId, $toolsEnabled, $attemptWarnings];
             },
-            3,
+            $this->admissionPolicy()->attempts(),
         );
 
         $agent = Agent::find($agentId);

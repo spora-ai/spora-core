@@ -10,6 +10,7 @@ use Spora\AgentTemplates\AgentTemplateImporter;
 use Spora\Auth\AuthService;
 use Spora\Auth\UserRole;
 use Spora\Models\User;
+use Spora\Services\Exceptions\AgentAdmissionDeniedException;
 use Spora\Services\Mail\MailTemplateSyncService;
 use Spora\Services\PrincipalResolver;
 use Spora\Services\PrincipalService;
@@ -95,6 +96,13 @@ final class DatabaseSeeder
                 foreach ($result->warnings as $w) {
                     echo "  - [{$w['code']}] {$w['message']}\n";
                 }
+            } catch (AgentAdmissionDeniedException $e) {
+                throw new AgentAdmissionDeniedException(
+                    'Could not install the Spora Core Agent: ' . $e->getMessage()
+                    . ' Fix the admission policy, then run `php bin/spora db:seed` to retry.',
+                    0,
+                    $e,
+                );
             } catch (RuntimeException $e) {
                 echo "Could not apply template '" . self::CORE_AGENT_TEMPLATE_ID . "': {$e->getMessage()}\n";
             }

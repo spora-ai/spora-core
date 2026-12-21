@@ -25,6 +25,11 @@ final class AgentTemplateAgentCreator
         private readonly AgentAdmissionPolicy $admission = new AgentAdmissionPolicy(),
     ) {}
 
+    public function admissionPolicy(): AgentAdmissionPolicy
+    {
+        return $this->admission;
+    }
+
     /**
      * @throws AgentPatchValidationException when the template names a cap this installation does not allow
      */

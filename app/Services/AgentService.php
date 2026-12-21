@@ -126,7 +126,7 @@ final class AgentService implements AgentServiceInterface
 
         return Capsule::connection()->transaction(
             fn(): Agent => $this->persistNewAgent($allowed, $principalId),
-            3,
+            $this->admission->attempts(),
         );
     }
 
@@ -324,7 +324,7 @@ final class AgentService implements AgentServiceInterface
             $current->refresh();
 
             return $current;
-        }, 3);
+        }, $this->admission->attempts());
     }
 
     public function deleteAgent(int $agentId, int $userId): bool
@@ -361,7 +361,7 @@ final class AgentService implements AgentServiceInterface
             throw new AgentNotFoundException('Agent not found.');
         }
 
-        if ($column === 'is_archived' && !$value) {
+        if ($column === 'is_archived' && !$value && $this->admission->isEnabled()) {
             return Capsule::connection()->transaction(function () use ($userId, $agentId): Agent {
                 $current = Agent::where('id', $agentId)->lockForUpdate()->first();
                 if ($current === null || $this->getAgent($agentId, $userId) === null) {
@@ -375,7 +375,7 @@ final class AgentService implements AgentServiceInterface
                     'updated_at' => date(self::DATETIME_FORMAT),
                 ]);
                 return $current->refresh();
-            }, 3);
+            }, $this->admission->attempts());
         }
 
         Capsule::table('agents')

@@ -19,7 +19,7 @@ use Spora\Services\ToolConfigService;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
 
-function makeSeedTester(?Closure $authFactoryOverride = null): CommandTester
+function makeSeedTester(?Closure $authFactoryOverride = null, ?Spora\Services\AgentAdmissionPolicy $admission = null): CommandTester
 {
     // The connection is already booted by tests/Pest.php beforeEach; do NOT
     // resetBootState() here, that would create a fresh in-memory SQLite that
@@ -46,10 +46,10 @@ function makeSeedTester(?Closure $authFactoryOverride = null): CommandTester
         $toolConfig,
         new PluginLoader([]),
         new Spora\AgentTemplates\AgentTemplateScanner(
-            (new Paths(BASE_PATH))->agentTemplateRoots(),
+            new Paths(BASE_PATH)->agentTemplateRoots(),
         ),
         new Spora\AgentTemplates\AgentTemplateToolsApplier($toolConfig),
-        new Spora\AgentTemplates\AgentTemplateAgentCreator(),
+        new Spora\AgentTemplates\AgentTemplateAgentCreator(admission: $admission ?? new Spora\Services\AgentAdmissionPolicy()),
         new Spora\AgentTemplates\AgentTemplateAgentUpdater(),
     );
 
@@ -58,6 +58,22 @@ function makeSeedTester(?Closure $authFactoryOverride = null): CommandTester
 
     return new CommandTester($command);
 }
+
+it('reports a denied core template and allows an explicit seed retry', function (): void {
+    TestDatabaseFactory::freshDatabase();
+    $policy = new Spora\Services\AgentAdmissionPolicy(static fn(): string => 'Limit reached');
+    $tester = makeSeedTester(admission: $policy);
+    $tester->execute([]);
+    expect($tester->getStatusCode())->toBe(Command::FAILURE)
+        ->and($tester->getDisplay())->toContain('db:seed')->toContain('Limit reached')
+        ->and(str_contains($tester->getDisplay(), 'Seeding finished successfully.'))->toBeFalse();
+    expect(Spora\Models\Agent::count())->toBe(0);
+
+    $tester = makeSeedTester(admission: new Spora\Services\AgentAdmissionPolicy(static fn(): ?string => null));
+    $tester->execute([]);
+    expect($tester->getStatusCode())->toBe(Command::SUCCESS)
+        ->and(Spora\Models\Agent::count())->toBe(1);
+});
 
 it('runs the seeder and reports success', function (): void {
     Spora\Models\User::where('email', 'admin@spora.local')->delete();

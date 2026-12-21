@@ -14,8 +14,21 @@ final class AgentAdmissionPolicy
     public const REACTIVATE = 'reactivate';
     public const TRANSFER_IN = 'transfer_in';
 
-    /** @param (Closure(int, string, ?int): ?string)|null $authorize Return a refusal message to deny admission. */
+    /**
+     * The callback may be retried after a deadlock and must be idempotent.
+     * @param (Closure(int, string, ?int): ?string)|null $authorize Return a refusal message to deny admission.
+     */
     public function __construct(private readonly ?Closure $authorize = null) {}
+
+    public function attempts(): int
+    {
+        return $this->authorize === null ? 1 : 3;
+    }
+
+    public function isEnabled(): bool
+    {
+        return $this->authorize !== null;
+    }
 
     /** @throws AgentAdmissionDeniedException */
     public function authorize(int $principalId, string $operation, ?int $agentId = null): void

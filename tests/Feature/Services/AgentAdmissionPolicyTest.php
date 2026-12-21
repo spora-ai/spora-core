@@ -13,6 +13,15 @@ use Spora\Services\Exceptions\AgentAdmissionDeniedException;
 use Spora\Services\PrincipalResolver;
 use Spora\Services\PrincipalService;
 
+it('preserves the single transaction attempt unless an admission policy is configured', function (): void {
+    $default = new AgentAdmissionPolicy();
+    $configured = new AgentAdmissionPolicy(static fn(): ?string => null);
+    expect($default->isEnabled())->toBeFalse()
+        ->and($default->attempts())->toBe(1)
+        ->and($configured->isEnabled())->toBeTrue()
+        ->and($configured->attempts())->toBe(3);
+});
+
 it('denies both ordinary creation and template imports through the admission policy', function (): void {
     $userId = bootAuthLayer()->register('admission-create@example.com', 'Password1!', 'Admission');
     $principalId = createUserPrincipalPublic($userId);

@@ -19,7 +19,7 @@ use Spora\Services\ToolConfigService;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
 
-function makeSetupTester(): CommandTester
+function makeSetupTester(?Spora\Services\AgentAdmissionPolicy $admission = null): CommandTester
 {
     // The connection is already booted by tests/Pest.php beforeEach. Don't
     // resetBootState() — that would create a fresh in-memory SQLite that the
@@ -46,10 +46,10 @@ function makeSetupTester(): CommandTester
         $toolConfig,
         new PluginLoader([]),
         new Spora\AgentTemplates\AgentTemplateScanner(
-            (new Paths(BASE_PATH))->agentTemplateRoots(),
+            new Paths(BASE_PATH)->agentTemplateRoots(),
         ),
         new Spora\AgentTemplates\AgentTemplateToolsApplier($toolConfig),
-        new Spora\AgentTemplates\AgentTemplateAgentCreator(),
+        new Spora\AgentTemplates\AgentTemplateAgentCreator(admission: $admission ?? new Spora\Services\AgentAdmissionPolicy()),
         new Spora\AgentTemplates\AgentTemplateAgentUpdater(),
     );
 
@@ -83,6 +83,27 @@ it('seeds on a fresh install', function (): void {
     expect($user->verified)->toBe(1)
         ->and($user->roles_mask)->toBe(Role::ADMIN | UserRole::DEFAULT_BUNDLE)
         ->and($user->status)->toBe(1);
+});
+
+it('rolls back a denied fresh seed and can retry setup after the policy is fixed', function (): void {
+    TestDatabaseFactory::freshDatabase();
+    $policy = new Spora\Services\AgentAdmissionPolicy(static fn(): string => 'Limit reached');
+    $tester = makeSetupTester($policy);
+    $tester->execute([]);
+    expect($tester->getStatusCode())->toBe(Command::FAILURE)
+        ->and($tester->getDisplay())->toContain('db:seed')->toContain('Limit reached')
+        ->and(str_contains($tester->getDisplay(), 'Created Admin User'))->toBeFalse();
+    expect(Spora\Models\User::count())->toBe(0)
+        ->and(Spora\Models\Agent::count())->toBe(0);
+
+    $tester = makeSetupTester(admission: new Spora\Services\AgentAdmissionPolicy(static fn(): ?string => null));
+    ob_start();
+    $tester->execute([]);
+    $seedOutput = (string) ob_get_clean();
+    expect($tester->getStatusCode())->toBe(Command::SUCCESS)
+        ->and($seedOutput)->toContain('Created Admin User')->toContain('Created Spora Core Agent');
+    expect(Spora\Models\User::count())->toBe(1)
+        ->and(Spora\Models\Agent::count())->toBe(1);
 });
 
 it('skips seeding on a second run when users and agents exist', function (): void {

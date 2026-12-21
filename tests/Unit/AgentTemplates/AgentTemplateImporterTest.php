@@ -18,6 +18,7 @@ test('retries an import after a deadlock without duplicating warnings', function
     $connection = Illuminate\Database\Capsule\Manager::connection();
     $connection->commit();
     TestDatabaseFactory::markWorkerDbDirty();
+    $this->importer = makeImporter(new Spora\Services\AgentAdmissionPolicy(static fn(): ?string => null));
     $attempts = 0;
     $previousDispatcher = AgentTool::getEventDispatcher();
     AgentTool::setEventDispatcher(new Illuminate\Events\Dispatcher());
