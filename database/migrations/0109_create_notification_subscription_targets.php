@@ -22,7 +22,7 @@ return new class extends Migration {
         $columns = ['target_type', 'target_id'];
         Capsule::table('notification_subscription_targets')->insertOrIgnoreUsing(
             $columns,
-            Capsule::table('notification_subscriptions')->select($columns)->distinct(),
+            Capsule::table('notification_subscriptions')->select($columns)->where('target_type', 'principal')->distinct(),
         );
     }
 

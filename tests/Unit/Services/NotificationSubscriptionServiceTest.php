@@ -22,6 +22,11 @@ it('keeps the last explicit unsubscribe across dispatches and permits resubscrip
     expect($service->resolveRecipientsForTask($task))->toBe([])
         ->and($service->resolveRecipientsForTask($task))->toBe([]);
 
+    // Simulate an old worker recreating the row during an upgrade.
+    NotificationSubscription::create([
+        'user_id' => $userId, 'target_type' => NotificationSubscription::TARGET_PRINCIPAL, 'target_id' => $principalId,
+    ]);
+    expect($service->resolveRecipientsForTask($task))->toBe([]);
     $service->subscribeUserToTarget($userId, NotificationSubscription::TARGET_PRINCIPAL, $principalId);
     expect($service->resolveRecipientsForTask($task))->toBe([$userId]);
 });
@@ -54,7 +59,7 @@ it('honours an agent opt-out without removing the principal subscription', funct
     expect($service->resolveRecipientsForTask($task))->toBe([$userId]);
 });
 
-it('preserves other group members defaults after an individual opts out before dispatch', function (): void {
+it('preserves group defaults after an individual opts out before dispatch', function (bool $agentOnly): void {
     $ownerId = bootAuth(bootAuthLayer(), 'subscription-owner@example.com');
     $memberId = bootAuth(bootAuthLayer(), 'subscription-member@example.com');
     createUserPrincipalPublic($ownerId);
@@ -67,11 +72,16 @@ it('preserves other group members defaults after an individual opts out before d
     $task->forceFill(['principal_id' => $principal->id, 'agent_id' => 99997]);
     $service = new NotificationSubscriptionService();
 
-    $service->unsubscribeUserFromTarget($memberId, NotificationSubscription::TARGET_PRINCIPAL, (int) $principal->id);
+    $type = $agentOnly ? NotificationSubscription::TARGET_AGENT : NotificationSubscription::TARGET_PRINCIPAL;
+    $target = $agentOnly ? (int) $task->agent_id : (int) $principal->id;
+    if ($agentOnly) {
+        $service->subscribeUserToTarget($memberId, $type, $target);
+    }
+    $service->unsubscribeUserFromTarget($memberId, $type, $target);
     expect($service->getSubscriptionsForUser($ownerId))->toHaveCount(0)
         ->and($service->resolveRecipientsForTask($task))->toBe([$ownerId])
         ->and($service->resolveRecipientsForTask($task))->toBe([$ownerId]);
 
-    $service->subscribeUserToTarget($memberId, NotificationSubscription::TARGET_PRINCIPAL, (int) $principal->id);
+    $service->subscribeUserToTarget($memberId, $type, $target);
     expect($service->resolveRecipientsForTask($task))->toEqualCanonicalizing([$ownerId, $memberId]);
-});
+})->with(['principal opt-out' => [false], 'removed agent subscription' => [true]]);

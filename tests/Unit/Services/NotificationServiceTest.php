@@ -75,16 +75,24 @@ it('dispatches the saved notification and tolerates a failing listener', functio
     $dispatcher->addListener(NotificationCreatedEvent::class, function (NotificationCreatedEvent $event) use (&$seen): void {
         $notification = $event->notification();
         $seen[] = [$notification->id, Notification::find($notification->id)?->user_id];
+        $notification->title = 'Listener-local title';
         throw new RuntimeException('Listener failed');
     });
     $mercure = new TestCapturingMercure();
-    $service = new NotificationService($mercure, new Spora\Services\PrincipalResolver(), new Config(), dispatcher: $dispatcher);
+    $logger = new class extends Psr\Log\AbstractLogger {
+        public function log(mixed $level, string|Stringable $message, array $context = []): void
+        {
+            throw new RuntimeException('Log unavailable');
+        }
+    };
+    $service = new NotificationService($mercure, new Spora\Services\PrincipalResolver(), new Config(), dispatcher: $dispatcher, logger: $logger);
 
     $service->notifyTaskCompleted($task);
 
     expect($seen)->toHaveCount(1)
         ->and($seen[0][0])->toBeInt()
         ->and($seen[0][1])->toBe($userId)
+        ->and($mercure->userEvents[0]['data']['notification']['title'])->toBe('Task completed')
         ->and(Notification::where('user_id', $userId)->count())->toBe(1);
 });
 

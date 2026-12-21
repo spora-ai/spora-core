@@ -256,7 +256,11 @@ class NotificationService implements NotificationServiceInterface
                     $this->dispatcher->dispatch($event);
                 } catch (Throwable $e) {
                     // A plugin failure must not interrupt notification delivery.
-                    $this->logger->warning('Notification listener failed', ['exception_class' => $e::class]);
+                    try {
+                        $this->logger->warning('Notification listener failed', ['exception_class' => $e::class]);
+                    } catch (Throwable) {
+                        // An unavailable log sink must not block other recipients either.
+                    }
                 }
                 // A later listener may fail after an earlier one already queued delivery.
                 if ($event->scheduledEmailHandled()) {

@@ -13,6 +13,9 @@ use Spora\Models\Notification;
  * A delivery provider can accept scheduled mail for this recipient, including
  * an explicit opt-out. Claim it after durable enqueue or a policy decision.
  * A failure before acceptance leaves delivery to the built-in mailer.
+ * Configure one scheduled email provider. Providers must honor the global
+ * SPORA_NOTIFICATIONS_EMAIL_ENABLED setting and current subscriptions,
+ * because inbox visibility is independent of permission to send email.
  */
 final class NotificationCreatedEvent
 {
@@ -22,7 +25,8 @@ final class NotificationCreatedEvent
 
     public function notification(): Notification
     {
-        return $this->notification;
+        // Keep the Mercure payload and other listeners isolated from local edits.
+        return clone $this->notification;
     }
 
     /** Call only after accepting responsibility for this recipient's scheduled mail. */
