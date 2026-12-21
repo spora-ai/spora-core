@@ -110,8 +110,8 @@ final class NotificationSubscriptionService
 
     private function needsDefaults(Task $task): bool
     {
-        // Only a principal marker represents initialized defaults. An emptied
-        // agent subscription must not suppress the other members' first run.
+        // An individual opt-in is not group initialization. If it is removed
+        // before dispatch, the other members are still eligible for defaults.
         $principalTarget = ['target_type' => NotificationSubscription::TARGET_PRINCIPAL, 'target_id' => (int) $task->principal_id];
         return Capsule::table('notification_subscription_targets')->where($principalTarget)->doesntExist()
             && Capsule::table('notification_subscriptions')
@@ -135,7 +135,7 @@ final class NotificationSubscriptionService
             }
             $userIds = $this->defaultUserIdsForPrincipal($principal);
             // Only the dispatcher that creates the marker may seed defaults.
-            if ($userIds === [] || $this->markTargetInitialized(NotificationSubscription::TARGET_PRINCIPAL, (int) $task->principal_id) === 0) {
+            if ($userIds === [] || !$this->markPrincipalInitialized((int) $task->principal_id)) {
                 return;
             }
             $excluded = Capsule::table('notification_subscription_opt_outs')
@@ -170,9 +170,6 @@ final class NotificationSubscriptionService
         $this->assertTargetType($targetType);
         Capsule::connection()->transaction(function () use ($userId, $targetType, $targetId): void {
             $this->lockPrincipalTarget($targetType, $targetId);
-            if ($targetType === NotificationSubscription::TARGET_PRINCIPAL) {
-                $this->markTargetInitialized($targetType, $targetId);
-            }
             Capsule::table('notification_subscription_opt_outs')
                 ->where('user_id', $userId)
                 ->where('target_type', $targetType)
@@ -193,26 +190,31 @@ final class NotificationSubscriptionService
         $this->assertTargetType($targetType);
         Capsule::connection()->transaction(function () use ($userId, $targetType, $targetId): void {
             $this->lockPrincipalTarget($targetType, $targetId);
-            // Remember this user's choice without initializing other users' defaults.
+            $removed = NotificationSubscription::query()
+                ->where('user_id', $userId)
+                ->where('target_type', $targetType)
+                ->where('target_id', $targetId)
+                ->delete();
+
+            // A former member can still remove a stale subscription. Otherwise
+            // DELETE for an unreachable target is an idempotent no-op.
+            if (!$removed && !$this->canSubscribeToTarget($userId, $targetType, $targetId)) {
+                return;
+            }
             Capsule::table('notification_subscription_opt_outs')->insertOrIgnore([
                 'user_id' => $userId,
                 'target_type' => $targetType,
                 'target_id' => $targetId,
             ]);
-            NotificationSubscription::query()
-                ->where('user_id', $userId)
-                ->where('target_type', $targetType)
-                ->where('target_id', $targetId)
-                ->delete();
         });
     }
 
-    private function markTargetInitialized(string $targetType, int $targetId): int
+    private function markPrincipalInitialized(int $principalId): bool
     {
         return Capsule::table('notification_subscription_targets')->insertOrIgnore([
-            'target_type' => $targetType,
-            'target_id' => $targetId,
-        ]);
+            'target_type' => NotificationSubscription::TARGET_PRINCIPAL,
+            'target_id' => $principalId,
+        ]) === 1;
     }
 
     /** Serialize both kinds of subscription with the principal's first dispatch. */

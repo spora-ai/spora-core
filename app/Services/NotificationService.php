@@ -224,7 +224,7 @@ class NotificationService implements NotificationServiceInterface
      * where PrincipalResolver returns [].
      *
      * @param array{type: string, title: string, body: string|null, data: array|null} $payload
-     * @param list<int> $handled Scheduled email recipients accepted by a listener.
+     * @param list<int> $handled Recipients excluded from scheduled email fallback.
      * @return array<int, Notification>
      */
     private function fanOutForTask(Task $task, array $payload, array &$handled = []): array
@@ -259,7 +259,7 @@ class NotificationService implements NotificationServiceInterface
         return $rows;
     }
 
-    /** Whether a listener accepted this recipient's scheduled email. */
+    /** Whether to suppress the built-in scheduled email for this recipient. */
     private function dispatchCreated(Notification $notification): bool
     {
         if ($this->dispatcher === null) {
@@ -272,13 +272,19 @@ class NotificationService implements NotificationServiceInterface
         } catch (Throwable $e) {
             // Neither a plugin failure nor an unavailable log sink may block other recipients.
             try {
-                $this->logger->warning('Notification listener failed', ['exception_class' => $e::class]);
+                $this->logger->warning('Notification listener failed', [
+                    'exception_class' => $e::class,
+                    'notification_id' => $notification->id,
+                    'scheduled_email_fallback_skipped' => $notification->type === 'scheduled_run_completed',
+                ]);
             } catch (Throwable) {
-                // Continue with the delivery decision already made.
+                // Preserve the same delivery policy when logging fails.
             }
+            // The queue may already have committed, or a provider may not have
+            // reached its preference check. Never send a second, unchecked email.
+            return $notification->type === 'scheduled_run_completed';
         }
 
-        // A later listener may fail after an earlier one already queued delivery.
         return $event->scheduledEmailHandled();
     }
 

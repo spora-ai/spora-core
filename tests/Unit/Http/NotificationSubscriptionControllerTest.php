@@ -287,6 +287,25 @@ test('unsubscribe() is idempotent — repeat calls succeed even when the row is 
     expect($second->getStatusCode())->toBe(200);
 });
 
+test('unsubscribe() does not store preferences for unknown or inaccessible targets', function (): void {
+    [$controller, $authService] = makeSubscriptionControllerUnit();
+    $ownerId = seedSubscriptionUserUnit($authService, 'owner@example.com');
+    $agentId = seedVisibleAgentUnit($ownerId);
+    $userId = seedSubscriptionUserUnit($authService, 'caller@example.com');
+
+    foreach ([['agent', $agentId], ['principal', 999999]] as [$type, $id]) {
+        $response = $controller->unsubscribe(Request::create(
+            '/api/v1/notifications/subscriptions',
+            'DELETE',
+            content: json_encode(['target_type' => $type, 'target_id' => $id]),
+        ));
+        expect($response->getStatusCode())->toBe(200);
+    }
+
+    expect(Illuminate\Database\Capsule\Manager::table('notification_subscription_opt_outs')
+        ->where('user_id', $userId)->count())->toBe(0);
+});
+
 test('unsubscribe() only affects the authenticated user, not other users\' subscriptions', function (): void {
     [$controller, $authService, $subscriptions] = makeSubscriptionControllerUnit();
     $userA = seedSubscriptionUserUnit($authService, 'a@example.com');

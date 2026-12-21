@@ -322,7 +322,7 @@ describe('NotificationService::notifyTaskOrphaned', function (): void {
 
 describe('NotificationService::notifyScheduledRunCompleted', function (): void {
 
-    it('uses core email unless a listener accepts responsibility', function (string $mode, int $expectedMails): void {
+    it('uses core email only after a successful unclaimed dispatch', function (string $mode, int $expectedMails): void {
         [, , $userId] = makeNotificationServiceWithUser();
         $task = makeTaskForUser($userId);
         NotificationSubscription::create([
@@ -366,12 +366,12 @@ describe('NotificationService::notifyScheduledRunCompleted', function (): void {
     })->with([
         'no listener' => ['none', 1],
         'observer only' => ['observe', 1],
-        'failure before acceptance' => ['failure', 1],
+        'failure before acceptance' => ['failure', 0],
         'accepted' => ['takeover', 0],
         'accepted before failure' => ['takeover_then_failure', 0],
     ]);
 
-    it('falls back only for recipients whose email was not accepted', function (): void {
+    it('isolates a provider handoff to one recipient', function (bool $lostAcknowledgement): void {
         [, , $firstId] = makeNotificationServiceWithUser();
         $secondId = (int) bootAuth(bootAuthLayer(), 'notif-group-peer@example.com', NOTIF_TEST_PASSWORD);
         createUserPrincipalPublic($secondId);
@@ -397,8 +397,13 @@ describe('NotificationService::notifyScheduledRunCompleted', function (): void {
             'SPORA_MAIL_DRIVER' => 'log', 'SPORA_MAIL_FROM_NAME' => 'Spora',
         ]), new Logger('test', [$handler]));
         $dispatcher = new EventDispatcher();
-        $dispatcher->addListener(NotificationCreatedEvent::class, static function (NotificationCreatedEvent $event) use ($firstId): void {
+        $queued = [];
+        $dispatcher->addListener(NotificationCreatedEvent::class, static function (NotificationCreatedEvent $event) use ($firstId, $lostAcknowledgement, &$queued): void {
             if ($event->notification()->user_id === $firstId) {
+                $queued[] = $firstId;
+                if ($lostAcknowledgement) {
+                    throw new RuntimeException('Queue acknowledgement lost');
+                }
                 $event->takeOverScheduledEmail();
             }
         });
@@ -414,10 +419,11 @@ describe('NotificationService::notifyScheduledRunCompleted', function (): void {
         $service->notifyScheduledRunCompleted(42, $task);
 
         $records = $handler->getRecords();
-        expect($records)->toHaveCount(1)
+        expect($queued)->toBe([$firstId])
+            ->and($records)->toHaveCount(1)
             ->and($records[0]->context['to'])->toContain(User::findOrFail($secondId)->email)
             ->and(Notification::where('type', 'scheduled_run_completed')->count())->toBe(2);
-    });
+    })->with(['acknowledged' => [false], 'lost acknowledgement after enqueue' => [true]]);
 
     it('creates a scheduled_run_completed notification with run_id and publishes to the user channel', function (): void {
         [$service, $mercure, $userId] = makeNotificationServiceWithUser();

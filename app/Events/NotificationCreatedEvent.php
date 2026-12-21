@@ -12,7 +12,9 @@ use Spora\Models\Notification;
  *
  * A delivery provider can accept scheduled mail for this recipient, including
  * an explicit opt-out. Claim it after durable enqueue or a policy decision.
- * A failure before acceptance leaves delivery to the built-in mailer.
+ * If dispatch throws, Core skips fallback for this recipient. An exception
+ * cannot distinguish a failed enqueue from a lost acknowledgement after
+ * commit. An observer that needs to recover should handle its own errors.
  * Configure one scheduled email provider. Providers must honor the global
  * SPORA_NOTIFICATIONS_EMAIL_ENABLED setting and current subscriptions,
  * because inbox visibility is independent of permission to send email.

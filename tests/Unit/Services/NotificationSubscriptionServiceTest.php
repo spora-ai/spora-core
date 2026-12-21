@@ -51,21 +51,22 @@ it('honours an unsubscribe before the first dispatch', function (): void {
 it('honours an agent opt-out without removing the principal subscription', function (): void {
     $userId = bootAuth(bootAuthLayer(), 'subscription-agent@example.com');
     $principalId = createUserPrincipalPublic($userId);
+    $agent = Agent::create(['principal_id' => $principalId, 'name' => 'Opt-out agent', 'max_steps' => 5, 'is_active' => true]);
     $task = new Task();
-    $task->forceFill(['principal_id' => $principalId, 'agent_id' => 99996]);
+    $task->forceFill(['principal_id' => $principalId, 'agent_id' => $agent->id]);
     $service = new NotificationSubscriptionService();
 
-    $service->unsubscribeUserFromTarget($userId, NotificationSubscription::TARGET_AGENT, 99996);
+    $service->unsubscribeUserFromTarget($userId, NotificationSubscription::TARGET_AGENT, (int) $agent->id);
     expect($service->resolveRecipientsForTask($task))->toBe([]);
     $task->forceFill(['agent_id' => 99995]);
     expect($service->resolveRecipientsForTask($task))->toBe([$userId]);
 
-    $service->subscribeUserToTarget($userId, NotificationSubscription::TARGET_AGENT, 99996);
-    $task->forceFill(['agent_id' => 99996]);
+    $service->subscribeUserToTarget($userId, NotificationSubscription::TARGET_AGENT, (int) $agent->id);
+    $task->forceFill(['agent_id' => $agent->id]);
     expect($service->resolveRecipientsForTask($task))->toBe([$userId]);
 });
 
-it('preserves group defaults after an individual opts out before dispatch', function (bool $agentOnly, bool $legacyWrite): void {
+it('preserves group defaults after an individual opts out before dispatch', function (bool $agentOnly, bool $subscribeFirst, bool $legacyWrite): void {
     $ownerId = bootAuth(bootAuthLayer(), 'subscription-owner@example.com');
     $memberId = bootAuth(bootAuthLayer(), 'subscription-member@example.com');
     createUserPrincipalPublic($ownerId);
@@ -80,7 +81,7 @@ it('preserves group defaults after an individual opts out before dispatch', func
 
     $type = $agentOnly ? NotificationSubscription::TARGET_AGENT : NotificationSubscription::TARGET_PRINCIPAL;
     $target = $agentOnly ? (int) $task->agent_id : (int) $principal->id;
-    if ($agentOnly) {
+    if ($subscribeFirst) {
         $service->subscribeUserToTarget($memberId, $type, $target);
     }
     $service->unsubscribeUserFromTarget($memberId, $type, $target);
@@ -94,9 +95,10 @@ it('preserves group defaults after an individual opts out before dispatch', func
     $service->subscribeUserToTarget($memberId, $type, $target);
     expect($service->resolveRecipientsForTask($task))->toEqualCanonicalizing([$ownerId, $memberId]);
 })->with([
-    'principal opt-out' => [false, false],
-    'removed agent subscription' => [true, false],
-    'legacy writer restored an opted-out agent subscription' => [true, true],
+    'principal opt-out' => [false, false, false],
+    'removed principal subscription' => [false, true, false],
+    'removed agent subscription' => [true, true, false],
+    'legacy writer restored an opted-out agent subscription' => [true, true, true],
 ]);
 
 it('rechecks agent subscriptions after a concurrent first dispatch starts', function (): void {
