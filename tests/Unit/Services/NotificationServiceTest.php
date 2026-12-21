@@ -7,10 +7,14 @@ use Monolog\Handler\TestHandler;
 use Monolog\Logger;
 use Spora\Core\Config;
 use Spora\Core\Paths;
+use Spora\Events\NotificationCreatedEvent;
 use Spora\Models\Agent;
+use Spora\Models\Group;
+use Spora\Models\GroupMembership;
 use Spora\Models\MailTemplate;
 use Spora\Models\Notification;
 use Spora\Models\NotificationSubscription;
+use Spora\Models\Principal;
 use Spora\Models\Task;
 use Spora\Models\User;
 use Spora\Services\NotificationService;
@@ -18,6 +22,7 @@ use Spora\Services\NotificationSubscriptionService;
 use Spora\Services\SystemMailer;
 use Spora\Settings\SettingDefinition;
 use Spora\Settings\SettingsRegistry;
+use Symfony\Component\EventDispatcher\EventDispatcher;
 use Tests\Support\TestCapturingMercure;
 
 defined('NOTIF_TEST_PASSWORD') || define('NOTIF_TEST_PASSWORD', 'Password1!');
@@ -61,6 +66,35 @@ function makeTaskForUser(int $userId): Task
         'step_count'  => 1,
     ]);
 }
+
+it('dispatches the saved notification and tolerates a failing listener', function (): void {
+    [, , $userId] = makeNotificationServiceWithUser();
+    $task = makeTaskForUser($userId);
+    $dispatcher = new EventDispatcher();
+    $seen = [];
+    $dispatcher->addListener(NotificationCreatedEvent::class, function (NotificationCreatedEvent $event) use (&$seen): void {
+        $notification = $event->notification();
+        $seen[] = [$notification->id, Notification::find($notification->id)?->user_id];
+        $notification->title = 'Listener-local title';
+        throw new RuntimeException('Listener failed');
+    });
+    $mercure = new TestCapturingMercure();
+    $logger = new class extends Psr\Log\AbstractLogger {
+        public function log(mixed $level, string|Stringable $message, array $context = []): void
+        {
+            throw new RuntimeException('Log unavailable');
+        }
+    };
+    $service = new NotificationService($mercure, new Spora\Services\PrincipalResolver(), new Config(), dispatcher: $dispatcher, logger: $logger);
+
+    $service->notifyTaskCompleted($task);
+
+    expect($seen)->toHaveCount(1)
+        ->and($seen[0][0])->toBeInt()
+        ->and($seen[0][1])->toBe($userId)
+        ->and($mercure->userEvents[0]['data']['notification']['title'])->toBe('Task completed')
+        ->and(Notification::where('user_id', $userId)->count())->toBe(1);
+});
 
 describe('NotificationService::getNotifications', function (): void {
 
@@ -287,6 +321,109 @@ describe('NotificationService::notifyTaskOrphaned', function (): void {
 });
 
 describe('NotificationService::notifyScheduledRunCompleted', function (): void {
+
+    it('uses core email only after a successful unclaimed dispatch', function (string $mode, int $expectedMails): void {
+        [, , $userId] = makeNotificationServiceWithUser();
+        $task = makeTaskForUser($userId);
+        NotificationSubscription::create([
+            'user_id' => $userId, 'target_type' => NotificationSubscription::TARGET_PRINCIPAL,
+            'target_id' => (int) $task->principal_id,
+        ]);
+        MailTemplate::create([
+            'name' => 'scheduled_run_completed', 'subject' => 'Run completed',
+            'body' => 'Task {{task_id}}', 'body_html' => null,
+        ]);
+        $handler = new TestHandler();
+        $mailer = new SystemMailer(new Config([
+            'SPORA_MAIL_DRIVER' => 'log', 'SPORA_MAIL_FROM_NAME' => 'Spora',
+        ]), new Logger('test', [$handler]));
+        $dispatcher = new EventDispatcher();
+        if ($mode !== 'none') {
+            $dispatcher->addListener(NotificationCreatedEvent::class, function (NotificationCreatedEvent $event) use ($mode): void {
+                if ($mode === 'takeover' || $mode === 'takeover_then_failure') {
+                    $event->takeOverScheduledEmail();
+                }
+            });
+        }
+        if ($mode === 'takeover_then_failure' || $mode === 'failure') {
+            $dispatcher->addListener(NotificationCreatedEvent::class, static function (): void {
+                throw new RuntimeException('Listener failed');
+            });
+        }
+        $service = new NotificationService(
+            new TestCapturingMercure(),
+            new Spora\Services\PrincipalResolver(),
+            new Config(['SPORA_NOTIFICATIONS_EMAIL_ENABLED' => true, 'SPORA_APP_NAME' => 'Spora']),
+            $mailer,
+            new NotificationSubscriptionService(),
+            $dispatcher,
+        );
+
+        $service->notifyScheduledRunCompleted(42, $task);
+
+        expect($handler->getRecords())->toHaveCount($expectedMails)
+            ->and(Notification::where('user_id', $userId)->where('type', 'scheduled_run_completed')->count())->toBe(1);
+    })->with([
+        'no listener' => ['none', 1],
+        'observer only' => ['observe', 1],
+        'failure before acceptance' => ['failure', 0],
+        'accepted' => ['takeover', 0],
+        'accepted before failure' => ['takeover_then_failure', 0],
+    ]);
+
+    it('isolates a provider handoff to one recipient', function (bool $lostAcknowledgement): void {
+        [, , $firstId] = makeNotificationServiceWithUser();
+        $secondId = (int) bootAuth(bootAuthLayer(), 'notif-group-peer@example.com', NOTIF_TEST_PASSWORD);
+        createUserPrincipalPublic($secondId);
+        $group = Group::create(['name' => 'Notification group', 'created_by_user_id' => $firstId]);
+        GroupMembership::create(['group_id' => $group->id, 'user_id' => $firstId, 'role' => GroupMembership::ROLE_OWNER]);
+        GroupMembership::create(['group_id' => $group->id, 'user_id' => $secondId, 'role' => GroupMembership::ROLE_MEMBER]);
+        $principal = Principal::create(['type' => Principal::TYPE_GROUP, 'group_id' => $group->id]);
+        $task = makeTaskForUser($firstId);
+        $task->principal_id = $principal->id;
+        $task->save();
+        foreach ([$firstId, $secondId] as $userId) {
+            NotificationSubscription::create([
+                'user_id' => $userId, 'target_type' => NotificationSubscription::TARGET_PRINCIPAL,
+                'target_id' => (int) $principal->id,
+            ]);
+        }
+        MailTemplate::create([
+            'name' => 'scheduled_run_completed', 'subject' => 'Run completed',
+            'body' => 'Task {{task_id}}', 'body_html' => null,
+        ]);
+        $handler = new TestHandler();
+        $mailer = new SystemMailer(new Config([
+            'SPORA_MAIL_DRIVER' => 'log', 'SPORA_MAIL_FROM_NAME' => 'Spora',
+        ]), new Logger('test', [$handler]));
+        $dispatcher = new EventDispatcher();
+        $queued = [];
+        $dispatcher->addListener(NotificationCreatedEvent::class, static function (NotificationCreatedEvent $event) use ($firstId, $lostAcknowledgement, &$queued): void {
+            if ($event->notification()->user_id === $firstId) {
+                $queued[] = $firstId;
+                if ($lostAcknowledgement) {
+                    throw new RuntimeException('Queue acknowledgement lost');
+                }
+                $event->takeOverScheduledEmail();
+            }
+        });
+        $service = new NotificationService(
+            new TestCapturingMercure(),
+            new Spora\Services\PrincipalResolver(),
+            new Config(['SPORA_NOTIFICATIONS_EMAIL_ENABLED' => true, 'SPORA_APP_NAME' => 'Spora']),
+            $mailer,
+            new NotificationSubscriptionService(),
+            $dispatcher,
+        );
+
+        $service->notifyScheduledRunCompleted(42, $task);
+
+        $records = $handler->getRecords();
+        expect($queued)->toBe([$firstId])
+            ->and($records)->toHaveCount(1)
+            ->and($records[0]->context['to'])->toContain(User::findOrFail($secondId)->email)
+            ->and(Notification::where('type', 'scheduled_run_completed')->count())->toBe(2);
+    })->with(['acknowledged' => [false], 'lost acknowledgement after enqueue' => [true]]);
 
     it('creates a scheduled_run_completed notification with run_id and publishes to the user channel', function (): void {
         [$service, $mercure, $userId] = makeNotificationServiceWithUser();
