@@ -139,6 +139,42 @@ final class Task extends Model
         return $this->trigger_user_id !== null ? (int) $this->trigger_user_id : null;
     }
 
+    /** A schedule identifies the original task, even after a person replies. */
+    public function hasScheduledOrigin(): bool
+    {
+        return isset($this->data['run_id']) || ($this->data['system_origin'] ?? false) === true;
+    }
+
+    /** Only a human turn on a scheduled conversation overrides the original attribution. */
+    public function meteringUserId(): ?int
+    {
+        $id = $this->data['metering_user_id'] ?? null;
+        return is_int($id) && $id > 0 && $this->hasScheduledOrigin() ? $id : null;
+    }
+
+    /** A null sender denotes an automated child continuation. Retries keep the current turn. */
+    public function beginMeteredTurn(?int $sender): void
+    {
+        if (!$this->hasScheduledOrigin() || ($sender === null && !isset($this->data['metering_user_id']))) {
+            return;
+        }
+
+        $data = $this->data ?? [];
+        unset($data['metering_user_id']);
+        if ($sender !== null) {
+            $data['metering_user_id'] = $sender;
+        }
+        $this->data = $data;
+    }
+
+    /** Keep internal attribution out of API and live chat payloads. */
+    public function publicData(): ?array
+    {
+        $data = $this->data;
+        unset($data['system_origin'], $data['metering_user_id']);
+        return $data;
+    }
+
     /**
      * The moment a pending retry becomes due, read as the instant it names.
      *

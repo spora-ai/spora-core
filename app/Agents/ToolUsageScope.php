@@ -21,5 +21,6 @@ final readonly class ToolUsageScope
         public string $toolName,
         public string $toolClass,
         public ?string $operation,
+        public ?string $credentialSource = null,
     ) {}
 }

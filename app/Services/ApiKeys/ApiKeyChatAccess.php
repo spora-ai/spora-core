@@ -84,7 +84,7 @@ final class ApiKeyChatAccess
             'tool_calls' => $this->toolCalls((int) $task->id),
             'history' => $this->history((int) $task->id, $sinceSequence),
             'totals' => $this->totals((int) $task->id),
-            'data' => $task->data,
+            'data' => $task->publicData(),
         ];
     }
 

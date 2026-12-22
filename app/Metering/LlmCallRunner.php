@@ -11,6 +11,7 @@ use Spora\Drivers\ValueObjects\LLMResponse;
 use Spora\Metering\Exceptions\UsageLimitExceededException;
 use Spora\Models\Agent;
 use Spora\Models\Task;
+use Throwable;
 
 /**
  * The one place a provider is called.
@@ -43,28 +44,39 @@ final class LlmCallRunner
      */
     public function complete(Task $task, Agent $agent, LLMRequest $request): LLMResponse
     {
-        $driver = $this->driverFactory->makeFromAgent($agent);
-
         // Without a meter the request goes out exactly as it did before,
         // and the driver is not even asked for its provider and model.
         if (!$this->guard->isActive()) {
-            return $driver->complete($request);
+            return $this->driverFactory->makeFromAgent($agent)->complete($request);
         }
 
+        [$driver, $config] = $this->driverFactory->makeFromAgentWithConfig($agent);
         $context = $this->contextFactory->forTask($task);
-        $subject = new LlmSubject($driver->getProviderName(), $driver->getModelName());
+        $subject = new LlmSubject(
+            $driver->getProviderName(),
+            $driver->getModelName(),
+            $config === null ? null : (int) $config->id,
+            $request->contextWindow > 0 ? $request->contextWindow : (int) ($config->context_window ?? 0),
+            $request->maxTokens,
+        );
 
         $decision = $this->guard->evaluate($context, $subject);
         if ($decision !== null && $decision->isHard()) {
             throw new UsageLimitExceededException($decision);
         }
 
-        $response = $driver->complete($request);
+        try {
+            $response = $driver->complete($request);
+        } catch (Throwable $e) {
+            $this->guard->cancelReservation($context);
+            throw $e;
+        }
 
         $this->guard->recordLlmUsage($context, new LlmUsage(
             usage: $response->usage,
             provider: $subject->provider,
             model: $subject->model,
+            llmConfigId: $subject->llmConfigId,
         ));
 
         return $response;

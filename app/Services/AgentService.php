@@ -73,6 +73,7 @@ final class AgentService implements AgentServiceInterface
         private readonly ?AgentPrincipalServiceInterface $principalService = null,
         private readonly ?EffortService $effortService = null,
         private readonly ?AgentStepCap $stepCap = null,
+        private readonly AgentAdmissionPolicy $admission = new AgentAdmissionPolicy(),
     ) {}
 
 
@@ -125,6 +126,7 @@ final class AgentService implements AgentServiceInterface
 
         return Capsule::connection()->transaction(
             fn(): Agent => $this->persistNewAgent($allowed, $principalId),
+            $this->admission->attempts(),
         );
     }
 
@@ -166,6 +168,8 @@ final class AgentService implements AgentServiceInterface
      */
     private function persistNewAgent(array $allowed, int $principalId): Agent
     {
+        $this->admission->authorize($principalId, AgentAdmissionPolicy::CREATE);
+
         // The agent does not exist yet, so the level set is the one the
         // configuration it names offers. The agent's own pointer wins over
         // the principal's fallback, so the default is judged by the
@@ -289,6 +293,10 @@ final class AgentService implements AgentServiceInterface
         return Capsule::connection()->transaction(function () use ($agentId, $agent, $filtered): Agent {
             $current = Agent::where('id', $agentId)->lockForUpdate()->first() ?? $agent;
 
+            if ((bool) $current->is_archived && array_key_exists('is_archived', $filtered) && !(bool) $filtered['is_archived']) {
+                $this->admission->authorize((int) $current->principal_id, AgentAdmissionPolicy::REACTIVATE, $agentId);
+            }
+
             // A default the configuration does not offer is refused rather
             // than stored: the run would silently happen at another depth.
             //
@@ -316,7 +324,7 @@ final class AgentService implements AgentServiceInterface
             $current->refresh();
 
             return $current;
-        });
+        }, $this->admission->attempts());
     }
 
     public function deleteAgent(int $agentId, int $userId): bool
@@ -351,6 +359,23 @@ final class AgentService implements AgentServiceInterface
         $agent = $this->getAgent($agentId, $userId);
         if ($agent === null) {
             throw new AgentNotFoundException('Agent not found.');
+        }
+
+        if ($column === 'is_archived' && !$value && $this->admission->isEnabled()) {
+            return Capsule::connection()->transaction(function () use ($userId, $agentId): Agent {
+                $current = Agent::where('id', $agentId)->lockForUpdate()->first();
+                if ($current === null || $this->getAgent($agentId, $userId) === null) {
+                    throw new AgentNotFoundException('Agent not found.');
+                }
+                if ($current->is_archived) {
+                    $this->admission->authorize((int) $current->principal_id, AgentAdmissionPolicy::REACTIVATE, $agentId);
+                }
+                Capsule::table('agents')->where('id', $agentId)->update([
+                    'is_archived' => 0,
+                    'updated_at' => date(self::DATETIME_FORMAT),
+                ]);
+                return $current->refresh();
+            }, $this->admission->attempts());
         }
 
         Capsule::table('agents')

@@ -72,15 +72,24 @@ it('records the tokens the provider reported, with the provider and the model', 
     $driver = meteringRunnerDriver($calls);
 
     $factory = Mockery::mock(DriverFactory::class);
-    $factory->allows('makeFromAgent')->andReturn($driver);
+    $factory->allows('makeFromAgentWithConfig')->andReturn([$driver, (new \Spora\Models\LLMDriverConfiguration())->forceFill(['id' => 42, 'context_window' => 12345])]);
 
     $runner = new LlmCallRunner($factory, $meter, new MeteringContextFactory(), new NullLogger());
     $runner->complete(Task::find($task->id), Agent::findOrFail($agentId), meteringRunnerRequest());
+
+    $subject = $meter->evaluations[0][1];
+    if (!$subject instanceof \Spora\Metering\LlmSubject) {
+        throw new RuntimeException('Expected an LLM subject.');
+    }
 
     expect($calls)->toBe(1)
         ->and($meter->llmUsage)->toHaveCount(1)
         ->and($meter->llmUsage[0][1]->provider)->toBe('openai_compatible')
         ->and($meter->llmUsage[0][1]->model)->toBe('gpt-4o')
+        ->and($meter->llmUsage[0][1]->llmConfigId)->toBe(42)
+        ->and($subject->llmConfigId)->toBe(42)
+        ->and($subject->maxTokens)->toBe(4096)
+        ->and($subject->contextWindow)->toBe(12345)
         ->and($meter->llmUsage[0][1]->inputTokens())->toBe(12)
         ->and($meter->llmUsage[0][1]->outputTokens())->toBe(7);
 });
@@ -105,7 +114,7 @@ it('does not send the request when the meter returns a hard decision', function 
     $driver = meteringRunnerDriver($calls);
 
     $factory = Mockery::mock(DriverFactory::class);
-    $factory->allows('makeFromAgent')->andReturn($driver);
+    $factory->allows('makeFromAgentWithConfig')->andReturn([$driver, (new \Spora\Models\LLMDriverConfiguration())->forceFill(['id' => 42])]);
 
     $runner = new LlmCallRunner($factory, $meter, new MeteringContextFactory(), new NullLogger());
 
@@ -145,7 +154,7 @@ it('sends the request when the meter returns a soft decision', function (): void
     $driver = meteringRunnerDriver($calls);
 
     $factory = Mockery::mock(DriverFactory::class);
-    $factory->allows('makeFromAgent')->andReturn($driver);
+    $factory->allows('makeFromAgentWithConfig')->andReturn([$driver, (new \Spora\Models\LLMDriverConfiguration())->forceFill(['id' => 42])]);
 
     $runner = new LlmCallRunner($factory, $meter, new MeteringContextFactory(), new NullLogger());
     $runner->complete(Task::find($task->id), Agent::findOrFail($agentId), meteringRunnerRequest());
@@ -174,7 +183,7 @@ it('sends the request when the meter itself throws', function (): void {
     $driver = meteringRunnerDriver($calls);
 
     $factory = Mockery::mock(DriverFactory::class);
-    $factory->allows('makeFromAgent')->andReturn($driver);
+    $factory->allows('makeFromAgentWithConfig')->andReturn([$driver, (new \Spora\Models\LLMDriverConfiguration())->forceFill(['id' => 42])]);
 
     $runner = new LlmCallRunner($factory, $meter, new MeteringContextFactory(), new NullLogger());
     $runner->complete(Task::find($task->id), Agent::findOrFail($agentId), meteringRunnerRequest());
@@ -198,7 +207,7 @@ it('asks about the provider request before it leaves', function (): void {
     $meter = new StubUsageMeter();
 
     $factory = Mockery::mock(DriverFactory::class);
-    $factory->allows('makeFromAgent')->andReturn(meteringRunnerDriver());
+    $factory->allows('makeFromAgentWithConfig')->andReturn([meteringRunnerDriver(), (new \Spora\Models\LLMDriverConfiguration())->forceFill(['id' => 42])]);
 
     $runner = new LlmCallRunner($factory, $meter, new MeteringContextFactory(), new NullLogger());
     $runner->complete(Task::find($task->id), Agent::findOrFail($agentId), meteringRunnerRequest());
@@ -208,3 +217,93 @@ it('asks about the provider request before it leaves', function (): void {
         ->and($meter->evaluations[0][1]->kind())->toBe(MeteringSubject::KIND_LLM)
         ->and($meter->evaluations[0][0]->taskId)->toBe((int) $task->id);
 });
+
+
+it('preserves the provider error when cancellation and logging both fail', function (): void {
+    $userId = bootAuthLayer()->register('metering-cancel@example.com', 'Password1!', 'Metering');
+    $agentId = $this->makeAgentWithPrincipal([], $userId);
+    $task = Task::create([
+        'agent_id' => $agentId,
+        'principal_id' => createUserPrincipalPublic($userId),
+        'status' => 'RUNNING',
+        'user_prompt' => 'meter me',
+        'step_count' => 0,
+        'max_steps' => 10,
+    ]);
+
+    $meter = new class implements \Spora\Metering\UsageMeterInterface {
+        public bool $cancelled = false;
+
+        public function evaluate(\Spora\Metering\MeteringContext $context, MeteringSubject $subject): ?UsageDecision
+        {
+            return null;
+        }
+
+        public function recordLlmUsage(\Spora\Metering\MeteringContext $context, \Spora\Metering\LlmUsage $usage): void
+        {
+            throw new RuntimeException('Unexpected record');
+        }
+
+        public function recordToolUsage(\Spora\Metering\MeteringContext $context, \Spora\Metering\ToolUsage $usage): void {}
+
+        public function cancelReservation(\Spora\Metering\MeteringContext $context): void
+        {
+            $this->cancelled = true;
+            throw new RuntimeException('Cancellation failed');
+        }
+    };
+    $driver = Mockery::mock(LLMDriverInterface::class);
+    $driver->allows('getProviderName')->andReturn('test');
+    $driver->allows('getModelName')->andReturn('test');
+    $driver->allows('complete')->andThrow(new RuntimeException('Provider failed'));
+    $factory = Mockery::mock(DriverFactory::class);
+    $factory->allows('makeFromAgentWithConfig')->andReturn([$driver, (new \Spora\Models\LLMDriverConfiguration())->forceFill(['id' => 42])]);
+    $logger = Mockery::mock(\Psr\Log\LoggerInterface::class);
+    $logger->expects('error')->once()->andThrow(new RuntimeException('Logging failed'));
+    $runner = new LlmCallRunner($factory, $meter, logger: $logger);
+
+    expect(fn() => $runner->complete($task, Agent::findOrFail($agentId), meteringRunnerRequest()))
+        ->toThrow(RuntimeException::class, 'Provider failed')
+        ->and($meter->cancelled)->toBeTrue();
+});
+
+it('honors a legacy factory override with and without a meter', function (bool $metered): void {
+    $userId = bootAuthLayer()->register('legacy-factory@example.com', 'Password1!', 'Metering');
+    $agentId = $this->makeAgentWithPrincipal([], $userId);
+    $task = Task::create([
+        'agent_id' => $agentId,
+        'principal_id' => createUserPrincipalPublic($userId),
+        'status' => 'RUNNING',
+        'user_prompt' => 'meter me',
+        'step_count' => 0,
+        'max_steps' => 10,
+    ]);
+
+    $calls = 0;
+    $factory = new class (meteringRunnerDriver($calls)) extends DriverFactory {
+        public int $resolutions = 0;
+
+        public function __construct(private readonly LLMDriverInterface $driver) {}
+
+        public function makeFromAgent(Agent $agent): LLMDriverInterface
+        {
+            $this->resolutions++;
+            return $this->driver;
+        }
+    };
+    $meter = new StubUsageMeter();
+    $runner = new LlmCallRunner($factory, $metered ? $meter : new \Spora\Metering\NullUsageMeter());
+    $runner->complete($task, Agent::findOrFail($agentId), meteringRunnerRequest());
+
+    expect($calls)->toBe(1)
+        ->and($factory->resolutions)->toBe(1)
+        ->and($meter->llmUsage)->toHaveCount((int) $metered);
+    if ($metered) {
+        $subject = $meter->evaluations[0][1];
+        if (!$subject instanceof \Spora\Metering\LlmSubject) {
+            throw new RuntimeException('Expected an LLM subject.');
+        }
+        expect($subject->llmConfigId)->toBeNull()
+            ->and($meter->llmUsage[0][1]->llmConfigId)->toBeNull();
+    }
+})->with([true, false]);

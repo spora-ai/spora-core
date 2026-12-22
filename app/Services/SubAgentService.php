@@ -109,7 +109,7 @@ final class SubAgentService implements SubAgentServiceInterface
                 userPrompt: $prompt,
                 maxSteps: (int) ($targetAgent->max_steps ?? 10),
                 parentTaskId: $parent->id,
-                options: new TaskStartOptions(userId: $userId),
+                options: TaskStartOptions::forDelegation($parent, $userId),
             );
         } catch (Throwable $e) {
             $recovered = Task::where('parent_task_id', $parent->id)
@@ -183,7 +183,11 @@ final class SubAgentService implements SubAgentServiceInterface
         // The child's earlier conversation is intact, so the follow-up does
         // not need to be self-contained — the inverse of the `sub_agent`
         // prompt rule.
-        $child = ($this->orchestratorFactory)()->continue($child->id, $prompt);
+        $runner = ($this->orchestratorFactory)();
+        $sender = $parent->meteringUserId();
+        $child = $sender === null
+            ? $runner->continue($child->id, $prompt)
+            : $runner->continue($child->id, $prompt, userId: $sender);
 
         $this->recordSpawnedChild($parent, $child->id);
         $this->syncExpectedCount($parent->id);

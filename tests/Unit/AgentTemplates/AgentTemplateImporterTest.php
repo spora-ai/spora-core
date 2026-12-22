@@ -12,6 +12,44 @@ beforeEach(function (): void {
     $this->userId = bootAuth(bootAuthLayer(), 'template-importer@example.com');
 });
 
+test('retries an import after a deadlock without duplicating warnings', function (): void {
+    // The test harness opens a transaction. A deadlock must be retried by
+    // the outermost transaction, so exercise the importer at that level.
+    $connection = Illuminate\Database\Capsule\Manager::connection();
+    $connection->commit();
+    TestDatabaseFactory::markWorkerDbDirty();
+    $this->importer = makeImporter(new Spora\Services\AgentAdmissionPolicy(static fn(): ?string => null));
+    $attempts = 0;
+    $previousDispatcher = AgentTool::getEventDispatcher();
+    AgentTool::setEventDispatcher(new Illuminate\Events\Dispatcher());
+    AgentTool::creating(static function () use (&$attempts): void {
+        if (++$attempts === 1) {
+            throw new RuntimeException('database is locked');
+        }
+    });
+
+    try {
+        $result = $this->importer->importPayload($this->userId, [
+            'id' => 'retry', 'name' => 'Retry', 'version' => '1.0.0',
+            'agent' => ['system_prompt' => 'x'],
+            'tools' => [
+                ['tool_class' => 'MissingTool', 'enabled' => true],
+                ['tool_class' => Spora\Tools\TimeTool::class, 'enabled' => true],
+            ],
+        ]);
+    } finally {
+        if ($previousDispatcher === null) {
+            AgentTool::unsetEventDispatcher();
+        } else {
+            AgentTool::setEventDispatcher($previousDispatcher);
+        }
+    }
+
+    expect($attempts)->toBe(2)
+        ->and(array_count_values(array_column($result->warnings, 'code'))['TOOL_PLUGIN_MISSING'])->toBe(1)
+        ->and(Agent::where('name', 'Retry')->count())->toBe(1);
+});
+
 test('applyTemplate("core/core-assistant") creates the Agent and 4 enabled tool rows', function (): void {
     $result = $this->importer->applyTemplate($this->userId, 'core/core-assistant');
 

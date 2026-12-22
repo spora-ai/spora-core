@@ -35,7 +35,13 @@ final class PrincipalService
 
     public function __construct(
         private readonly PrincipalResolver $resolver,
+        private readonly AgentAdmissionPolicy $admission = new AgentAdmissionPolicy(),
     ) {}
+
+    public function admissionPolicy(): AgentAdmissionPolicy
+    {
+        return $this->admission;
+    }
 
     /**
      * Get the principal for the given user, creating the row if missing.
@@ -160,12 +166,14 @@ final class PrincipalService
                 }
 
                 if ($sourcePrincipalId !== $targetPrincipalId) {
+                    $this->admission->authorize($targetPrincipalId, AgentAdmissionPolicy::TRANSFER_IN, $agentId);
                     $agent->principal_id = $targetPrincipalId;
                     $agent->save();
                 }
 
                 return $agent;
             },
+            $this->admission->attempts(),
         );
     }
 

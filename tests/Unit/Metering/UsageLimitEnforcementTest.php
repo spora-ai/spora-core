@@ -103,7 +103,7 @@ function meteringEnforcementOrchestrator(StubUsageMeter $meter): Orchestrator
     );
 
     $factory = Mockery::mock(DriverFactory::class);
-    $factory->allows('makeFromAgent')->andReturn($driver);
+    $factory->allows('makeFromAgentWithConfig')->andReturn([$driver, (new LLMDriverConfiguration())->forceFill(['id' => 42])]);
 
     return new Orchestrator(
         $factory,

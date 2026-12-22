@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Spora\Console\Commands;
 
+use Illuminate\Database\Capsule\Manager as Capsule;
 use Spora\AgentTemplates\AgentTemplateImporter;
 use Spora\Auth\AuthService;
 use Spora\Core\Database;
@@ -51,7 +52,7 @@ final class SetupCommand extends Command
 
             if ($userCount === 0 && $agentCount === 0) {
                 $output->writeln('<info>Fresh installation — running seeder...</info>');
-                (new DatabaseSeeder($this->authService, $this->mailTemplateSync, $this->templateImporter))->run();
+                $this->seedFreshInstallation();
             } else {
                 $output->writeln('<info>Existing installation detected. Skipping seeding.</info>');
                 $output->writeln('<comment>Run `php bin/spora db:repair-admin` if the seeded admin needs promoting (verified=1, Role::ADMIN).</comment>');
@@ -62,5 +63,26 @@ final class SetupCommand extends Command
             $output->writeln('<error>Setup failed: ' . $e->getMessage() . '</error>');
             return Command::FAILURE;
         }
+    }
+
+    private function seedFreshInstallation(): void
+    {
+        if (!$this->templateImporter->admissionPolicy()->isEnabled()) {
+            new DatabaseSeeder($this->authService, $this->mailTemplateSync, $this->templateImporter)->run();
+            return;
+        }
+
+        // A denied template must leave the installation fresh for a setup retry.
+        // Delay console output until commit so a rolled-back password is never printed.
+        ob_start();
+        try {
+            Capsule::connection()->transaction(function (): void {
+                new DatabaseSeeder($this->authService, $this->mailTemplateSync, $this->templateImporter)->run();
+            });
+        } catch (Throwable $e) {
+            ob_end_clean();
+            throw $e;
+        }
+        ob_end_flush();
     }
 }

@@ -11,6 +11,7 @@ use Spora\AgentTemplates\Exceptions\AgentTemplateNotFoundException;
 use Spora\Models\Agent;
 use Spora\Plugins\PluginLoader;
 use Spora\Plugins\PluginMetadata;
+use Spora\Services\AgentAdmissionPolicy;
 use Spora\Services\AgentPictures\AgentPictureService;
 use Spora\Services\EffortService;
 use Spora\Services\PrincipalResolver;
@@ -54,6 +55,11 @@ final class AgentTemplateImporter
         private readonly ?AgentPictureService $pictureService = null,
         private readonly ?EffortService $effortService = null,
     ) {}
+
+    public function admissionPolicy(): AgentAdmissionPolicy
+    {
+        return $this->agentCreator->admissionPolicy();
+    }
 
     /**
      * Look up a built-in template by id and apply it. Resolves against the
@@ -153,17 +159,18 @@ final class AgentTemplateImporter
         // set is the one its principal's effective configuration offers.
         $this->assertTemplateEffort($template, new Agent(['principal_id' => $resolvedPrincipalId]));
 
-        // The closure returns a tuple so the outer scope can unpack both
-        // without a by-ref parameter on applyTools. `tools` is optional in the
-        // schema, so a payload without it still creates the agent row.
-        [$agentId, $toolsEnabled] = Capsule::connection()->transaction(
-            function () use ($resolvedPrincipalId, $template, $registeredTools, &$warnings): array {
+        // Each transaction attempt starts with the same warnings. Discard
+        // warnings from rolled-back attempts when a deadlock is retried.
+        [$agentId, $toolsEnabled, $warnings] = Capsule::connection()->transaction(
+            function () use ($resolvedPrincipalId, $template, $registeredTools, $warnings): array {
+                $attemptWarnings = $warnings;
                 $agentId = $this->agentCreator->create($resolvedPrincipalId, $template);
                 $toolsEnabled = array_key_exists('tools', $template->raw())
-                    ? $this->toolsApplier->applyTools($agentId, $template, $registeredTools, $warnings)
+                    ? $this->toolsApplier->applyTools($agentId, $template, $registeredTools, $attemptWarnings)
                     : [];
-                return [$agentId, $toolsEnabled];
+                return [$agentId, $toolsEnabled, $attemptWarnings];
             },
+            $this->admissionPolicy()->attempts(),
         );
 
         $agent = Agent::find($agentId);

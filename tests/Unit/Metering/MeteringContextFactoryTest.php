@@ -55,7 +55,8 @@ it('marks a task the platform started as a system run', function (): void {
 
     $context = (new MeteringContextFactory())->forTask($task);
 
-    expect($context->isSystemRun)->toBeTrue();
+    expect($context->isSystemRun)->toBeTrue()
+        ->and($context->triggerUserId)->toBeNull();
 });
 
 it('has no context for a task that does not exist', function (): void {
@@ -83,4 +84,18 @@ it('reads the same values off a task it loads by id', function (): void {
     expect($context)->not->toBeNull()
         ->and($context->taskId)->toBe((int) $task->id)
         ->and($context->principalId)->toBe($principalId);
+});
+
+
+it('recognizes delegated system work without a schedule id', function (): void {
+    $task = new Task([
+        'id' => 1,
+        'agent_id' => 2,
+        'principal_id' => 3,
+        'trigger_user_id' => 4,
+        'data' => ['system_origin' => true],
+    ]);
+    $context = (new MeteringContextFactory())->forTask($task);
+    expect($context->isSystemRun)->toBeTrue()
+        ->and($context->triggerUserId)->toBeNull();
 });

@@ -25,6 +25,10 @@ namespace Spora\Metering;
  * Implementations are third-party code in the hot path, so the core calls
  * them through {@see MeteringGuard}: a meter that throws is logged and
  * ignored, and only a returned hard decision stops a run.
+ *
+ * A meter may also implement `cancelReservation(MeteringContext $context): void`
+ * to release a reservation when the provider throws. The method is optional
+ * so existing meter implementations remain compatible.
  */
 interface UsageMeterInterface
 {
