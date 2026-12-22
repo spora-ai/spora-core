@@ -88,6 +88,8 @@ it('seeds on a fresh install', function (): void {
 it('rolls back a denied fresh seed and can retry setup after the policy is fixed', function (): void {
     TestDatabaseFactory::freshDatabase();
     TestDatabaseFactory::markWorkerDbDirty();
+    $principalCount = Spora\Models\Principal::count();
+    $mailTemplateCount = Spora\Models\MailTemplate::count();
     // DatabaseSeeder echoes credentials outside Symfony's command output.
     $runAndCaptureSeedOutput = static function (CommandTester $tester): string {
         ob_start();
@@ -108,14 +110,18 @@ it('rolls back a denied fresh seed and can retry setup after the policy is fixed
         ->and(str_contains($tester->getDisplay(), 'Created Admin User'))->toBeFalse()
         ->and(str_contains($deniedOutput, 'Created Admin User'))->toBeFalse();
     expect(Spora\Models\User::count())->toBe(0)
-        ->and(Spora\Models\Agent::count())->toBe(0);
+        ->and(Spora\Models\Agent::count())->toBe(0)
+        ->and(Spora\Models\Principal::count())->toBe($principalCount)
+        ->and(Spora\Models\MailTemplate::count())->toBe($mailTemplateCount);
 
     $tester = makeSetupTester(admission: new Spora\Services\AgentAdmissionPolicy(static fn(): ?string => null));
     $seedOutput = $runAndCaptureSeedOutput($tester);
     expect($tester->getStatusCode())->toBe(Command::SUCCESS)
         ->and($seedOutput)->toContain('Created Admin User')->toContain('Created Spora Core Agent');
     expect(Spora\Models\User::count())->toBe(1)
-        ->and(Spora\Models\Agent::count())->toBe(1);
+        ->and(Spora\Models\Agent::count())->toBe(1)
+        ->and(Spora\Models\Principal::count())->toBe($principalCount + 1)
+        ->and(Spora\Models\MailTemplate::count())->toBeGreaterThan($mailTemplateCount);
 });
 
 it('skips seeding on a second run when users and agents exist', function (): void {
