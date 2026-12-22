@@ -88,19 +88,30 @@ it('seeds on a fresh install', function (): void {
 it('rolls back a denied fresh seed and can retry setup after the policy is fixed', function (): void {
     TestDatabaseFactory::freshDatabase();
     TestDatabaseFactory::markWorkerDbDirty();
+    // DatabaseSeeder echoes credentials outside Symfony's command output.
+    $runAndCaptureSeedOutput = static function (CommandTester $tester): string {
+        ob_start();
+        try {
+            $tester->execute([]);
+        } finally {
+            $output = (string) ob_get_clean();
+        }
+
+        return $output;
+    };
+
     $policy = new Spora\Services\AgentAdmissionPolicy(static fn(): string => 'Limit reached');
     $tester = makeSetupTester($policy);
-    $tester->execute([]);
+    $deniedOutput = $runAndCaptureSeedOutput($tester);
     expect($tester->getStatusCode())->toBe(Command::FAILURE)
         ->and($tester->getDisplay())->toContain('db:seed')->toContain('Limit reached')
-        ->and(str_contains($tester->getDisplay(), 'Created Admin User'))->toBeFalse();
+        ->and(str_contains($tester->getDisplay(), 'Created Admin User'))->toBeFalse()
+        ->and(str_contains($deniedOutput, 'Created Admin User'))->toBeFalse();
     expect(Spora\Models\User::count())->toBe(0)
         ->and(Spora\Models\Agent::count())->toBe(0);
 
     $tester = makeSetupTester(admission: new Spora\Services\AgentAdmissionPolicy(static fn(): ?string => null));
-    ob_start();
-    $tester->execute([]);
-    $seedOutput = (string) ob_get_clean();
+    $seedOutput = $runAndCaptureSeedOutput($tester);
     expect($tester->getStatusCode())->toBe(Command::SUCCESS)
         ->and($seedOutput)->toContain('Created Admin User')->toContain('Created Spora Core Agent');
     expect(Spora\Models\User::count())->toBe(1)
