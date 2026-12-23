@@ -121,7 +121,7 @@ class AuthService
         // Delight trims the email before looking it up.
         $user = User::where('email', trim($email))->first();
         if ($user !== null && (int) $user->status === Status::SUSPENDED) {
-            throw new InvalidCredentialsException('The email address or password is incorrect.');
+            self::rejectInvalidCredentials();
         }
 
         $rememberDuration = $rememberMe ? (int) (60 * 60 * 24 * 365.25) : null;
@@ -129,7 +129,7 @@ class AuthService
         try {
             $this->auth->login($email, $password, $rememberDuration);
         } catch (InvalidEmailException | InvalidPasswordException) {
-            throw new InvalidCredentialsException('The email address or password is incorrect.');
+            self::rejectInvalidCredentials();
         } catch (EmailNotVerifiedException) {
             throw new AccountUnverifiedException('Please verify your email address before logging in.');
         } catch (DelightSecondFactorRequiredException $e) {
@@ -139,11 +139,16 @@ class AuthService
             }
 
             TwoFactorAuth::clearChallenge();
-            throw new InvalidCredentialsException('The email address or password is incorrect.');
+            self::rejectInvalidCredentials();
         } catch (DelightTooManyRequestsException $e) {
             // delight-im passes the estimated wait in seconds as the exception code.
             throw new TooManyRequestsException((int) $e->getCode());
         }
+    }
+
+    private static function rejectInvalidCredentials(): never
+    {
+        throw new InvalidCredentialsException('The email address or password is incorrect.');
     }
 
     public function logout(): void
