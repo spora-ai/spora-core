@@ -65,7 +65,7 @@ class AuthService
      *
      * @param bool $markAsVerified when true, bypass email verification and persist `verified = 1`
      *                             in the same write — for bootstrap/system accounts.
-     * @param (callable(callable(): void): void)|null $scheduleVerification Optional delivery scheduler.
+     * @param (callable(callable(): bool): void)|null $scheduleVerification Optional delivery scheduler.
      *
      * @throws InvalidArgumentException if the email or password is invalid
      * @throws EmailTakenException       if a user with that email already exists

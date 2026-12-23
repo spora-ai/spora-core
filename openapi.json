@@ -7683,6 +7683,9 @@
                     }
                 },
                 "responses": {
+                    "201": {
+                        "description": "Account created. A failed best-effort verification delivery is reported in data.verification_email_sent as false."
+                    },
                     "default": {
                         "description": "JSON envelope: `{data: ...}` on success, `{error: {code, message}}` on error."
                     }

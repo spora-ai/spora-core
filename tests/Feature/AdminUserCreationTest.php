@@ -7,7 +7,9 @@ use Delight\Auth\Role;
 use Delight\Auth\Status;
 use Illuminate\Database\Capsule\Manager as Capsule;
 use Illuminate\Database\QueryException;
+use Pdo\Sqlite;
 use Spora\Auth\AuthService;
+use Spora\Auth\UserInvitations;
 use Spora\Core\Kernel;
 use Spora\Core\Paths;
 use Spora\Http\UserController;
@@ -57,6 +59,7 @@ function adminCreationMailer(): object
     return new class implements MailerInterface {
         public int $verificationCount = 0;
         public bool $fail = false;
+        public bool $returnFalse = false;
         public function sendPasswordResetEmail(string $email, string $resetUrl): bool
         {
             return true;
@@ -67,7 +70,7 @@ function adminCreationMailer(): object
             if ($this->fail) {
                 throw new RuntimeException('Delivery failed.');
             }
-            return true;
+            return !$this->returnFalse;
         }
         public function sendEmailChangeVerificationEmail(string $email, string $verificationUrl): bool
         {
@@ -78,6 +81,24 @@ function adminCreationMailer(): object
             return true;
         }
     };
+}
+
+/** Use the driver-specific PDO subclass to register a SQLite test function. */
+function adminCreationRetryDatabase(Paths $paths): Sqlite
+{
+    $connection = Capsule::connection();
+    // Release the harness transaction so Illuminate can retry a top-level transaction.
+    $connection->commit();
+    (new Filesystem())->mkdir($paths->base());
+    $file = $paths->base('retry.sqlite');
+    $connection->statement('VACUUM INTO ' . $connection->getPdo()->quote($file));
+    $pdo = PDO::connect('sqlite:' . $file, options: [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    if (!$pdo instanceof Sqlite) {
+        throw new RuntimeException('Expected SQLite connection.');
+    }
+    $pdo->exec('PRAGMA foreign_keys = ON');
+    $connection->setPdo($pdo);
+    return $pdo;
 }
 
 test('admin can create a verified user in selected groups as a regular member', function (): void {
@@ -210,6 +231,7 @@ test('grouped registration delivers verification only after successful membershi
     $response = $controller->store(jsonRequest('POST', '/api/v1/users', $payload));
     $data = adminCreationResponse($response, 201);
     $id = $data['data']['user']['id'];
+    expect($data['data'])->not->toHaveKey('verification_email_sent');
     expect($mailer->verificationCount)->toBe(1)
         ->and((int) Capsule::table('users')->where('id', $id)->value('verified'))->toBe(0)
         ->and(Capsule::table('group_memberships')->where('user_id', $id)->value('role'))->toBe(GroupMembership::ROLE_MEMBER);
@@ -217,6 +239,57 @@ test('grouped registration delivers verification only after successful membershi
     $mailer->fail = true;
     $payload['email'] = 'delivery-failed@example.com';
     $response = $controller->store(jsonRequest('POST', '/api/v1/users', $payload));
-    adminCreationResponse($response, 201);
+    $data = adminCreationResponse($response, 201);
+    expect($data['data']['verification_email_sent'])->toBeFalse();
     expect(Capsule::table('users')->where('email', $payload['email'])->exists())->toBeTrue();
+    $mailer->fail = false;
+    $mailer->returnFalse = true;
+    $payload['email'] = 'delivery-false@example.com';
+    $data = adminCreationResponse($controller->store(jsonRequest('POST', '/api/v1/users', $payload)), 201);
+    expect($data['data']['verification_email_sent'])->toBeFalse()
+        ->and(Capsule::table('users')->where('email', $payload['email'])->exists())->toBeTrue();
+});
+
+test('retries locked SQLite writes without delivering mail from a rolled-back attempt', function (): void {
+    if (Capsule::connection()->getDriverName() !== 'sqlite') {
+        $this->markTestSkipped('SQLite function and trigger required to simulate a lock conflict.');
+    }
+    [$adminId] = adminCreationAdmin();
+    $groups = (new Kernel($this->paths))->getContainer()->get(GroupService::class);
+    $group = $groups->createGroup($adminId, 'Group');
+    $attempts = 0;
+    adminCreationRetryDatabase($this->paths)->createFunction('test_lock_once', static function () use (&$attempts): int {
+        return ++$attempts;
+    });
+    $container = (new Kernel($this->paths))->getContainer();
+    $auth = $container->get(AuthService::class);
+    $mailer = adminCreationMailer();
+    $auth->setSystemMailer($mailer);
+    $groups = $container->get(GroupService::class);
+    $controller = new UserController($auth, $container->get(UserServiceInterface::class), $groups);
+    Capsule::statement("CREATE TRIGGER lock_first_membership BEFORE INSERT ON group_memberships WHEN test_lock_once() = 1 BEGIN SELECT RAISE(ABORT, 'database is locked'); END");
+    $data = adminCreationResponse($controller->store(jsonRequest('POST', '/api/v1/users', [
+        'email' => 'retry@example.com', 'password' => 'Password123!', 'group_ids' => [$group->id],
+    ])), 201);
+    expect($attempts)->toBe(2)
+        ->and($mailer->verificationCount)->toBe(1)
+        ->and($data['data'])->not->toHaveKey('verification_email_sent')
+        ->and(Capsule::table('group_memberships')->where('user_id', $data['data']['user']['id'])->count())->toBe(1);
+});
+
+test('invitation issuance retries a locked SQLite write', function (): void {
+    if (Capsule::connection()->getDriverName() !== 'sqlite') {
+        $this->markTestSkipped('SQLite function and trigger required to simulate a lock conflict.');
+    }
+    adminCreationAdmin();
+    $attempts = 0;
+    adminCreationRetryDatabase($this->paths)->createFunction('test_invitation_lock_once', static function () use (&$attempts): int {
+        return ++$attempts;
+    });
+    $invitations = (new Kernel($this->paths))->getContainer()->get(UserInvitations::class);
+    Capsule::statement("CREATE TRIGGER lock_first_invitation BEFORE INSERT ON user_invitations WHEN test_invitation_lock_once() = 1 BEGIN SELECT RAISE(ABORT, 'database is locked'); END");
+    $result = $invitations->issue('invited-retry@example.com');
+    expect($attempts)->toBe(2)
+        ->and($result['token'])->toHaveLength(64)
+        ->and(Capsule::table('user_invitations')->where('email', 'invited-retry@example.com')->count())->toBe(1);
 });

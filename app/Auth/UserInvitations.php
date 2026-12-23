@@ -17,6 +17,7 @@ final class UserInvitations
 {
     private const TABLE = 'user_invitations';
     private const LIFETIME_SECONDS = 7 * 86400;
+    private const TRANSACTION_ATTEMPTS = 3;
 
     public function __construct(private readonly AuthService $authService) {}
 
@@ -38,7 +39,7 @@ final class UserInvitations
             }
 
             return $this->storeInvitation($email);
-        });
+        }, self::TRANSACTION_ATTEMPTS);
     }
 
     /** @return array{token: string, expires_at: string} */

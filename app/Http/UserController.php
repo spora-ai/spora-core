@@ -4,20 +4,15 @@ declare(strict_types=1);
 
 namespace Spora\Http;
 
-use Delight\Auth\Auth;
-use Delight\Auth\Status;
-use Illuminate\Database\Capsule\Manager as Capsule;
 use InvalidArgumentException;
 use JsonException;
-use LogicException;
 use OpenApi\Attributes as OA;
 use SensitiveParameter;
 use Spora\Auth\AuthService;
 use Spora\Auth\Exceptions\EmailTakenException;
 use Spora\Auth\UserRole;
-use Spora\Models\Group;
-use Spora\Models\GroupMembership;
 use Spora\Models\User;
+use Spora\Services\AdminUserProvisioning;
 use Spora\Services\GroupService;
 use Spora\Services\UserServiceInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -72,6 +67,8 @@ final class UserController
             new OA\Property(property: 'group_ids', type: 'array', items: new OA\Items(type: 'integer', minimum: 1)),
         ],
     ))]
+    #[OA\Response(response: 201, description: 'Account created. A failed best-effort verification delivery is reported in data.verification_email_sent as false.')]
+    #[OA\Response(response: 'default', description: 'JSON envelope: `{data: ...}` on success, `{error: {code, message}}` on error.')]
     public function store(Request $request): JsonResponse
     {
         $result = $this->registerUser($request);
@@ -80,13 +77,15 @@ final class UserController
             return $result;
         }
 
-        return new JsonResponse(
-            ['data' => $this->userService->getUser($result)],
-            Response::HTTP_CREATED,
-        );
+        $data = $this->userService->getUser($result['id']);
+        if (isset($result['verification_email_sent'])) {
+            $data['verification_email_sent'] = false;
+        }
+        return new JsonResponse(['data' => $data], Response::HTTP_CREATED);
     }
 
-    private function registerUser(Request $request): JsonResponse|int
+    /** @return array{id: int, verification_email_sent?: false}|JsonResponse */
+    private function registerUser(Request $request): array|JsonResponse
     {
         $body = $this->decodeCreationBody($request);
         return match (true) {
@@ -115,102 +114,33 @@ final class UserController
     {
         return is_string($body['email']) && is_string($body['password'])
             && (!array_key_exists('verified', $body) || is_bool($body['verified']))
-            && (!array_key_exists('group_ids', $body) || $this->validGroupIds($body['group_ids']));
-    }
-
-    private function validGroupIds(mixed $ids): bool
-    {
-        if (!is_array($ids) || !array_is_list($ids)) {
-            return false;
-        }
-
-        foreach ($ids as $id) {
-            if (!is_int($id) || $id < 1) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /** @param array<string, mixed> $body */
-    private function attemptRegister(#[SensitiveParameter] array $body): JsonResponse|int
-    {
-        $groupIds = array_values(array_unique($body['group_ids'] ?? []));
-        try {
-            $id = ($body['verified'] ?? false) || $groupIds !== []
-                ? $this->registerPrivileged($body, $groupIds)
-                : $this->authService->register($body['email'], $body['password'], $body['email']);
-            return $id ?? $this->forbidden('FORBIDDEN', 'Admin access required.');
-        } catch (EmailTakenException) {
-            return $this->error('EMAIL_TAKEN', 'A user with that email address already exists.', Response::HTTP_CONFLICT);
-        } catch (InvalidArgumentException $e) {
-            return $this->error('VALIDATION_ERROR', $e->getMessage(), Response::HTTP_UNPROCESSABLE_ENTITY);
-        }
+            && (!array_key_exists('group_ids', $body) || (
+                is_array($body['group_ids']) && array_is_list($body['group_ids'])
+                && array_all($body['group_ids'], static fn(mixed $id): bool => is_int($id) && $id > 0)
+            ));
     }
 
     /**
      * @param array<string, mixed> $body
-     * @param list<int> $groupIds
+     * @return array{id: int, verification_email_sent?: false}|JsonResponse
      */
-    private function registerPrivileged(#[SensitiveParameter] array $body, array $groupIds): ?int
+    private function attemptRegister(#[SensitiveParameter] array $body): array|JsonResponse
     {
-        $callerId = $this->authService->currentUserId();
-        if ($callerId === null) {
-            return null;
-        }
-
-        $deliveries = [];
-        $id = Capsule::connection()->transaction(function () use ($body, $groupIds, $callerId, &$deliveries): ?int {
-            $caller = User::query()->lockForUpdate()->find($callerId);
-            if ($caller === null || !$caller->isAdmin() || (int) $caller->status === Status::SUSPENDED
-                || (int) $caller->force_logout !== (int) ($_SESSION[Auth::SESSION_FIELD_FORCE_LOGOUT] ?? 0)) {
-                return null;
-            }
-
-            $this->lockSelectedGroups($groupIds);
-            $id = $this->authService->register(
-                $body['email'],
-                $body['password'],
-                $body['email'],
-                $body['verified'] ?? false,
-                static function (callable $deliver) use (&$deliveries): void {
-                    $deliveries[] = $deliver;
-                },
-            );
-            $this->assignSelectedGroups($groupIds, $id, $callerId);
-            return $id;
-        });
-        foreach ($deliveries as $deliver) {
-            $deliver();
-        }
-        return $id;
-    }
-
-    /** @param list<int> $groupIds */
-    private function lockSelectedGroups(array $groupIds): void
-    {
-        if ($groupIds === []) {
-            return;
-        }
-
-        // Lock in a consistent order before registration can send mail.
-        $existing = Group::query()->whereIn('id', $groupIds)->orderBy('id')->lockForUpdate()->pluck('id');
-        if ($existing->count() !== count($groupIds)) {
-            throw new InvalidArgumentException('One or more selected groups do not exist.');
-        }
-    }
-
-    /** @param list<int> $groupIds */
-    private function assignSelectedGroups(array $groupIds, int $userId, int $callerId): void
-    {
-        if ($groupIds === []) {
-            return;
-        }
-
-        $groups = $this->groupService ?? throw new LogicException('Group service is required to assign memberships.');
-        foreach ($groupIds as $groupId) {
-            $groups->addMember($groupId, $userId, GroupMembership::ROLE_MEMBER, $callerId, true);
+        $groupIds = array_values(array_unique($body['group_ids'] ?? []));
+        try {
+            $result = ($body['verified'] ?? false) || $groupIds !== []
+                ? (new AdminUserProvisioning($this->authService, $this->groupService))->register(
+                    $body['email'],
+                    $body['password'],
+                    $body['verified'] ?? false,
+                    $groupIds,
+                )
+                : ['id' => $this->authService->register($body['email'], $body['password'], $body['email'])];
+            return $result ?? $this->forbidden('FORBIDDEN', 'Admin access required.');
+        } catch (EmailTakenException) {
+            return $this->error('EMAIL_TAKEN', 'A user with that email address already exists.', Response::HTTP_CONFLICT);
+        } catch (InvalidArgumentException $e) {
+            return $this->error('VALIDATION_ERROR', $e->getMessage(), Response::HTTP_UNPROCESSABLE_ENTITY);
         }
     }
 
