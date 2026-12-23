@@ -5,14 +5,13 @@ declare(strict_types=1);
 namespace Spora\Auth;
 
 use Delight\Auth\Auth;
+use Illuminate\Database\Capsule\Manager as Capsule;
 
 /**
  * Role and user-account administration flows. Extracted from {@see AuthService}
  * to keep that class under the S1448 (≤20 methods) limit (php:S1448).
  *
- * All methods are thin pass-throughs onto the underlying delight-im/auth admin
- * API. This collaborator exists purely to make the facade's responsibility
- * surface explicit and to keep every collaborator focused on a single concern.
+ * Uses delight-im/auth for role checks and account administration.
  */
 final class AuthRoleAdmin
 {
@@ -47,6 +46,9 @@ final class AuthRoleAdmin
      */
     public function deleteUser(int $userId): void
     {
-        $this->auth->admin()->deleteUserById($userId);
+        Capsule::connection()->transaction(function () use ($userId): void {
+            $this->auth->admin()->deleteUserById($userId);
+            TwoFactorAuth::deleteCredentials($userId);
+        });
     }
 }
