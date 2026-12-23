@@ -28,6 +28,14 @@ composer create-project spora-ai/spora
 
 See [spora-ai/spora](https://github.com/spora-ai/spora) for full setup, Docker deployment, and production guidance.
 
+### Deploying and rolling back account security changes
+
+Deploy matching Core and Frontend builds and run `bin/spora spora:install` to apply the invitation migration. Verify password and authenticator login before users enroll. Invitation links are valid for seven days and should be delivered privately by the issuing administrator. The recipient sets their password when redeeming the link.
+
+Keep a Core build that supports the second-factor login endpoints available for every enrolled account. A downgrade to a build without those endpoints requires enrolled users to deactivate two-factor authentication from their account settings beforehand. If a downgrade has already interrupted sign-in, restore a compatible Core and Frontend to regain access to those accounts. A migration rollback removes pending invitations, so issue new links after restoring the feature.
+
+If the connection drops as two-factor authentication is enabled, sign in with the configured authenticator and check **Account**. If the recovery codes were never received, confirm the account password to deactivate the factor and set it up again to get a new set of recovery codes.
+
 ## Develop (contributors)
 
 If you want to **work on** `spora-core` itself:

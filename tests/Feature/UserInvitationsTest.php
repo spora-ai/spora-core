@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use Delight\Auth\Auth;
 use Delight\Auth\Role;
+use Delight\Auth\Status;
 use Illuminate\Database\Capsule\Manager as Capsule;
 use Spora\Auth\UserRole;
 use Spora\Core\Kernel;
@@ -79,6 +81,21 @@ test('only an administrator with a CSRF token can invite someone', function (): 
     invitationResponse(sendInvitationRequest($this->paths, 'POST', ISSUE_INVITATION, ['email' => ['invalid']], $csrf), 422);
     expect(Capsule::table('user_invitations')->count())->toBe(0);
 });
+
+test('rejects invitation issuance from an administrator session revoked since its last sync', function (int $status): void {
+    $csrf = signInInvitationAdmin();
+    $_SESSION[Auth::SESSION_FIELD_LAST_RESYNC] = time();
+    $_SESSION[Auth::SESSION_FIELD_STATUS] = Status::NORMAL;
+    $_SESSION[Auth::SESSION_FIELD_FORCE_LOGOUT] = 0;
+    Capsule::table('users')->where('id', $_SESSION[Auth::SESSION_FIELD_USER_ID])->update([
+        'status' => $status,
+        'force_logout' => 1,
+    ]);
+
+    $response = sendInvitationRequest($this->paths, 'POST', ISSUE_INVITATION, ['email' => INVITATION_EMAIL], $csrf);
+    expect(invitationResponse($response, 403)['error']['code'])->toBe('FORBIDDEN')
+        ->and(Capsule::table('user_invitations')->count())->toBe(0);
+})->with([Status::NORMAL, Status::SUSPENDED]);
 
 test('accepts a single-use invitation while public registration is closed', function (): void {
     $csrf = signInInvitationAdmin();

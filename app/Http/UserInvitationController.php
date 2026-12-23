@@ -31,9 +31,11 @@ final class UserInvitationController
     ) {}
 
     #[OA\RequestBody(required: true, content: new OA\JsonContent(
-        required: ['email'], properties: [new OA\Property(property: 'email', type: 'string', format: 'email', maxLength: 249)],
+        required: ['email'],
+        properties: [new OA\Property(property: 'email', type: 'string', format: 'email', maxLength: 249)],
     ))]
     #[OA\Response(response: 201, description: 'Returns data.token and data.expires_at. The token can be copied into an invitation URL once. Any previous invitation for the address is replaced.')]
+    #[OA\Response(response: 403, description: 'An active administrator session and a valid CSRF token are required.')]
     #[OA\Response(response: 409, description: 'The email address already belongs to an account.')]
     public function issue(Request $request): JsonResponse
     {
@@ -52,10 +54,14 @@ final class UserInvitationController
         }
 
         try {
-            return $this->created($this->invitations->issue($email));
+            $invitation = $this->invitations->issue($email);
         } catch (EmailTakenException) {
             return $this->emailTaken();
         }
+
+        return $invitation === null
+            ? $this->forbidden('FORBIDDEN', 'Admin access required.')
+            : $this->created($invitation);
     }
 
     #[OA\RequestBody(required: true, content: new OA\JsonContent(

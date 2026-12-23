@@ -9,6 +9,7 @@ use Spora\Core\Kernel;
 use Spora\Core\Paths;
 use Spora\Services\RateLimiter;
 use Spora\Services\UserServiceInterface;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
 const TWO_FACTOR_PASSWORD = 'Correct-Horse-9';
@@ -63,6 +64,24 @@ function enrollTwoFactor(Paths $paths, string $csrf): array
 
     return [$setup['secret'], $codes];
 }
+
+test('rejects non-object and malformed JSON for login completion and protected settings', function (): void {
+    $csrf = twoFactorResponse(beginTwoFactorLogin($this->paths))['data']['csrf_token'];
+    $routes = [TWO_FACTOR_LOGIN . '/two-factor', TWO_FACTOR_STATUS . '/setup', TWO_FACTOR_STATUS . '/enable', TWO_FACTOR_STATUS . '/disable'];
+
+    foreach ($routes as $route) {
+        foreach (['null', '"text"', '42', 'true', '[]', '{'] as $body) {
+            $request = Request::create($route, 'POST', server: [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_X_CSRF_TOKEN' => $csrf,
+            ], content: $body);
+            $response = (new Kernel($this->paths))->handle($request);
+            $malformed = $body === '{';
+            $data = twoFactorResponse($response, $malformed ? 400 : 422);
+            expect($data['error']['code'])->toBe($malformed ? 'INVALID_JSON' : 'VALIDATION_ERROR');
+        }
+    }
+});
 
 test('enrolls an authenticator and requires a second factor before issuing a session and CSRF token', function (): void {
     $csrf = twoFactorResponse(beginTwoFactorLogin($this->paths, ['remember_me' => true]))['data']['csrf_token'];

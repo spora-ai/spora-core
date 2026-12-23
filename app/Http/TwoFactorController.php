@@ -56,18 +56,30 @@ final class TwoFactorController
     }
 
     /** Confirm the current password and return the authenticator provisioning URI and key. */
+    #[OA\RequestBody(required: true, content: new OA\JsonContent(
+        required: ['password'],
+        properties: [new OA\Property(property: 'password', type: 'string', format: 'password')],
+    ))]
     public function setup(Request $request): JsonResponse
     {
         return $this->withField($request, 'password', fn(string $password): JsonResponse => $this->data($this->twoFactor->setup($password)));
     }
 
     /** Activate authenticator-app verification and return the one-time recovery codes. */
+    #[OA\RequestBody(required: true, content: new OA\JsonContent(
+        required: ['code'],
+        properties: [new OA\Property(property: 'code', description: 'Current authenticator code.', type: 'string')],
+    ))]
     public function enable(Request $request): JsonResponse
     {
         return $this->withField($request, 'code', fn(string $code): JsonResponse => $this->data(['recovery_codes' => $this->twoFactor->enable($code)]));
     }
 
     /** Confirm the current password and turn off authenticator-app verification. */
+    #[OA\RequestBody(required: true, content: new OA\JsonContent(
+        required: ['password'],
+        properties: [new OA\Property(property: 'password', type: 'string', format: 'password')],
+    ))]
     public function disable(Request $request): JsonResponse
     {
         return $this->withField($request, 'password', function (string $password): JsonResponse {
@@ -81,7 +93,7 @@ final class TwoFactorController
     private function withField(Request $request, string $field, callable $action): JsonResponse
     {
         $unsupported = $this->validator->requireJsonContentType($request);
-        $body = $unsupported ?? $this->validator->decodeBodyOrFail($request);
+        $body = $unsupported ?? $this->safeDecodeJson($request);
         if ($body instanceof JsonResponse) {
             return $body;
         }

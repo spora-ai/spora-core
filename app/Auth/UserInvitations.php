@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Spora\Auth;
 
+use Delight\Auth\Auth;
+use Delight\Auth\Status;
 use Illuminate\Database\Capsule\Manager as Capsule;
 use SensitiveParameter;
 use Spora\Auth\Exceptions\EmailTakenException;
@@ -18,10 +20,30 @@ final class UserInvitations
 
     public function __construct(private readonly AuthService $authService) {}
 
-    /** @return array{token: string, expires_at: string} */
-    public function issue(string $email): array
+    /** @return array{token: string, expires_at: string}|null */
+    public function issue(string $email): ?array
     {
         $email = strtolower(trim($email));
+        $issuerId = $this->authService->currentUserId();
+        if ($issuerId === null) {
+            return null;
+        }
+
+        return Capsule::connection()->transaction(function () use ($email, $issuerId): ?array {
+            $issuer = User::query()->lockForUpdate()->find($issuerId);
+            // Check the live account before creating a grant that can outlast the session.
+            if ($issuer === null || !$issuer->isAdmin() || (int) $issuer->status === Status::SUSPENDED
+                || (int) $issuer->force_logout !== (int) ($_SESSION[Auth::SESSION_FIELD_FORCE_LOGOUT] ?? 0)) {
+                return null;
+            }
+
+            return $this->storeInvitation($email);
+        });
+    }
+
+    /** @return array{token: string, expires_at: string} */
+    private function storeInvitation(string $email): array
+    {
         $this->requireUnusedEmail($email);
 
         $token = bin2hex(random_bytes(32));
