@@ -12,6 +12,7 @@ use Delight\Auth\NotLoggedInException;
 use Delight\Auth\UserAlreadyExistsException;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use SensitiveParameter;
 use Spora\Models\User;
 use Spora\Services\MailerInterface;
 use Throwable;
@@ -44,18 +45,34 @@ final class AuthEmailFlow
      * no system mailer is wired up, letting the upstream caller skip the callback
      * (delight-im treats a null callback as "no email sent").
      *
+     * @param (callable(callable(): void): void)|null $schedule Deferred delivery scheduler, when supplied.
      * @return (callable(string, string): void)|null
      */
-    public function buildVerificationCallback(string $email, ?string $customVerifyPath = '/auth/verify/'): ?callable
+    public function buildVerificationCallback(string $email, ?string $customVerifyPath = '/auth/verify/', ?callable $schedule = null): ?callable
     {
         if ($this->systemMailer === null) {
             return null;
         }
 
-        return $this->buildCallbackFor(
+        $callback = $this->buildCallbackFor(
             $customVerifyPath,
             fn(string $url): bool => $this->systemMailer->sendVerificationEmail($email, $url),
         );
+        if ($schedule === null) {
+            return $callback;
+        }
+
+        return function (string $selector, #[SensitiveParameter] string $token) use ($callback, $schedule): void {
+            $schedule(function () use ($callback, $selector, $token): void {
+                try {
+                    $callback($selector, $token);
+                } catch (Throwable $e) {
+                    // The account is already committed. Log delivery failure without
+                    // exposing the verification URL or implying registration failed.
+                    $this->logger->error('Verification email could not be sent', ['exception_class' => get_class($e)]);
+                }
+            });
+        };
     }
 
     /**

@@ -1496,6 +1496,7 @@ final class ContainerDefinitions
                 return new UserController(
                     $c->get(AuthService::class),
                     $c->get(UserServiceInterface::class),
+                    $c->get(GroupService::class),
                 );
             },
 
