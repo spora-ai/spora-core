@@ -74,7 +74,7 @@ final class MetadataExtractor
 
         return match (true) {
             $mediaType === MediaType::Image => $this->imageResult($bytes, $mime),
-            $mediaType === MediaType::Audio, $mediaType === MediaType::Video => $this->avResult($bytes, $mime),
+            $mediaType === MediaType::Audio, $mediaType === MediaType::Video => $this->avResult($bytes, $mime, false),
             default => new ExtractedMetadata(width: null, height: null, durationSeconds: null, mime: $mime),
         };
     }
@@ -97,7 +97,7 @@ final class MetadataExtractor
      */
     public function extractAudioVideoMeta(string $bytes, ?string $mime): array
     {
-        $result = $this->avResult($bytes, $mime);
+        $result = $this->avResult($bytes, $mime, true);
         return [
             'duration_seconds' => $result->durationSeconds,
             'mime'             => $result->mime,
@@ -165,9 +165,9 @@ final class MetadataExtractor
         return is_array($decoded) ? $decoded : null;
     }
 
-    private function avResult(string $bytes, ?string $mime): ExtractedMetadata
+    private function avResult(string $bytes, ?string $mime, bool $preferAudioDuration): ExtractedMetadata
     {
-        $duration = $this->runFfprobe($bytes);
+        $duration = $this->runFfprobe($bytes, $preferAudioDuration);
         return new ExtractedMetadata(
             width: null,
             height: null,
@@ -176,7 +176,7 @@ final class MetadataExtractor
         );
     }
 
-    private function runFfprobe(string $bytes): ?float
+    private function runFfprobe(string $bytes, bool $preferAudioDuration): ?float
     {
         $binary = $this->locateFfprobe();
         $tmp = $binary === null ? null : $this->writeTempBytes($bytes);
@@ -185,11 +185,11 @@ final class MetadataExtractor
         }
         try {
             $deadline = microtime(true) + self::FFPROBE_TIMEOUT_SECONDS;
-            $duration = $this->invokeFfprobe($binary, $tmp, $bytes, $deadline);
+            $duration = $this->invokeFfprobe($binary, $tmp, $bytes, $deadline, $preferAudioDuration);
             if ($this->isPositiveFiniteDuration($duration)) {
                 return $duration;
             }
-            return $this->invokePacketTimeline($binary, $tmp, $deadline);
+            return $preferAudioDuration ? $this->invokePacketTimeline($binary, $tmp, $deadline) : null;
         } catch (Throwable $e) {
             $this->logger->warning('MetadataExtractor: ffprobe threw', [
                 'error' => $e->getMessage(),
@@ -236,7 +236,7 @@ final class MetadataExtractor
      * Spawn ffprobe and decode its JSON output. Returns the duration in
      * seconds, or null on any failure (logged, never thrown).
      */
-    private function invokeFfprobe(string $binary, string $tmp, string $bytes, float $deadline): ?float
+    private function invokeFfprobe(string $binary, string $tmp, string $bytes, float $deadline, bool $preferAudioDuration): ?float
     {
         $handle = $this->spawnFfprobe($binary, $tmp);
         if ($handle === null) {
@@ -245,14 +245,14 @@ final class MetadataExtractor
         $stdout = $this->drainFfprobePipes($handle, $deadline);
         $exit = proc_close($handle['proc']);
 
-        return $this->extractDuration($stdout, $exit, strlen($bytes));
+        return $this->extractDuration($stdout, $exit, strlen($bytes), $preferAudioDuration);
     }
 
     /**
      * Parse ffprobe's stdout into a duration, logging and returning
      * null on any failure.
      */
-    private function extractDuration(?string $stdout, int $exit, int $size): ?float
+    private function extractDuration(?string $stdout, int $exit, int $size, bool $preferAudioDuration = true): ?float
     {
         if ($exit !== 0 || $stdout === null || $stdout === '') {
             $this->logger->warning('MetadataExtractor: ffprobe returned no usable output', [
@@ -271,6 +271,9 @@ final class MetadataExtractor
         }
 
         $formatDuration = $this->parseDuration($decoded['format']['duration'] ?? null);
+        if (!$preferAudioDuration) {
+            return $this->isPositiveFiniteDuration($formatDuration) ? $formatDuration : null;
+        }
         foreach (($decoded['streams'] ?? []) as $stream) {
             if (!is_array($stream) || ($stream['codec_type'] ?? null) !== 'audio') {
                 continue;

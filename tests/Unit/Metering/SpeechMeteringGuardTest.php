@@ -61,6 +61,15 @@ it('denies speech admission when an opted-in meter cannot check usage', function
         new SpeechSubject('provider', 'model', 'media', 1000, true),
     );
     expect($guard->supportsSpeech())->toBeTrue()->and($decision?->scope)->toBe('speech:admission');
+
+    $context = new MeteringContext(0, 0, 1, 1, false);
+    $subject = new SpeechSubject('provider', 'model', 'media', 1000, true);
+    $settlement = $guard->settleSpeech($context, $subject, static function (): never {
+        throw new RuntimeException('fixture transcript persistence failure');
+    });
+    expect($subject->kind())->toBe('speech')
+        ->and($settlement?->scope)->toBe('speech:settlement')
+        ->and($settlement?->isHard())->toBeTrue();
 });
 
 it('does not persist a transcript when speech settlement denies usage', function () {

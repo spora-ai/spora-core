@@ -835,6 +835,7 @@ final class ContainerDefinitions
                     $c->get(UsageMeterInterface::class),
                     $c->get(MetadataExtractor::class),
                     $c->get(PrincipalService::class),
+                    $c->get(AgentServiceInterface::class),
                 );
             },
 

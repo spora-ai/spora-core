@@ -72,6 +72,7 @@ final class SpeechToTextRegistry
 
     private SpeechToTextCascadeResolver $cascade;
     private ?bool $lastEffectiveConfigIsGlobal = null;
+    private ?int $lastEffectiveConfigPrincipalId = null;
     private ?string $lastEffectiveModel = null;
 
     /**
@@ -132,6 +133,7 @@ final class SpeechToTextRegistry
     {
         $this->lastEffectiveModel = null;
         $this->lastEffectiveConfigIsGlobal = null;
+        $this->lastEffectiveConfigPrincipalId = null;
         $userId ??= 0;
         $agentId ??= 0;
 
@@ -160,6 +162,9 @@ final class SpeechToTextRegistry
             $provider->bindLabel((string) $selectedConfig->display_name);
             $this->bindProviderSettings($provider, $selectedConfig);
             $this->lastEffectiveConfigIsGlobal = (bool) $selectedConfig->is_global;
+            $this->lastEffectiveConfigPrincipalId = $selectedConfig->principal_id === null
+                ? null
+                : (int) $selectedConfig->principal_id;
             if (!$provider->isConfigured()) {
                 continue;
             }
@@ -174,6 +179,12 @@ final class SpeechToTextRegistry
     public function effectiveConfigurationIsGlobal(): ?bool
     {
         return $this->lastEffectiveConfigIsGlobal;
+    }
+
+    /** The principal that owns the exact non-global configuration bound for this call. */
+    public function effectiveConfigurationPrincipalId(): ?int
+    {
+        return $this->lastEffectiveConfigPrincipalId;
     }
 
     /**

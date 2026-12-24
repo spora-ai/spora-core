@@ -632,6 +632,16 @@ test('metering identity uses provider class and bound model instead of the confi
     expect($registry->meteringIdentity($provider))->toBe([
         'provider' => 'StubConfiguredProvider',
         'model' => 'custom-model',
+    ])->and($registry->effectiveConfigurationPrincipalId())->toBe($userPrincipalId);
+});
+
+test('metering identity uses the declared model default when settings omit the model', function (): void {
+    $stub = new StubConfiguredProvider();
+    $registry = buildRegistry([$stub]);
+
+    expect($registry->meteringIdentity($stub))->toBe([
+        'provider' => 'StubConfiguredProvider',
+        'model' => 'stub-default',
     ]);
 });
 

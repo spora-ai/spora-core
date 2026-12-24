@@ -442,15 +442,22 @@ final class MediaArchiveService
      * detected language; null leaves the column unchanged so an
      * auto-detect failure doesn't wipe a previously known language.
      */
-    public function writeTranscript(string $mediaId, TranscriptionResult $result): void
+    public function writeTranscript(string $mediaId, TranscriptionResult $result): bool
     {
         $updates = ['transcript' => $result->text];
         if ($result->language !== null) {
             $updates['transcript_language'] = $result->language;
         }
-        Capsule::table('media_assets')
-            ->where('id', $mediaId)
-            ->update($updates);
+
+        return Capsule::connection()->transaction(static function () use ($mediaId, $updates): bool {
+            $asset = Capsule::table('media_assets')->where('id', $mediaId)->lockForUpdate()->first(['id']);
+            if ($asset === null) {
+                return false;
+            }
+            Capsule::table('media_assets')->where('id', $mediaId)->update($updates);
+
+            return true;
+        });
     }
 
     public function countForAgent(int $agentId): int

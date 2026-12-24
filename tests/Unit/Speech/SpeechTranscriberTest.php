@@ -184,6 +184,17 @@ test('the transcript is cached on the asset', function (): void {
     expect(MediaAsset::query()->find($assetId)->transcript)->toBe('the transcript');
 });
 
+test('transcript persistence reports a retired or missing asset', function (): void {
+    [, $service] = buildTranscriber();
+    $result = new TranscriptionResult('the transcript', 'en', 42.0);
+
+    expect($service->writeTranscript('missing-media-id', $result))->toBeFalse();
+
+    $assetId = ingestRecording($service, 7);
+    expect($service->writeTranscript($assetId, $result))->toBeTrue()
+        ->and(MediaAsset::query()->find($assetId)->transcript)->toBe('the transcript');
+});
+
 test('a failed call leaves nothing cached behind it', function (): void {
     [$transcriber, $service, $provider] = buildTranscriber();
 

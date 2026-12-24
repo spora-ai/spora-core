@@ -129,6 +129,15 @@ describe('MetadataExtractor::extractAudioVideoMeta', function (): void {
         ))->toBe(1.0);
     });
 
+    it('keeps container duration for generic video ingestion and prefers audio duration for speech metering', function (): void {
+        $extractor = makeExtractor();
+        $method = (new ReflectionClass($extractor))->getMethod('extractDuration');
+        $probe = '{"format":{"duration":"60.0"},"streams":[{"codec_type":"audio","duration":"10.0"}]}';
+
+        expect($method->invoke($extractor, $probe, 0, 100, false))->toBe(60.0)
+            ->and($method->invoke($extractor, $probe, 0, 100, true))->toBe(10.0);
+    });
+
     it('returns null duration when ffprobe is disabled (never throws)', function (): void {
         $mp4 = pack('N', 32) . 'ftyp' . 'isom' . str_repeat("\x00", 64);
         $result = makeExtractor(false)->extractAudioVideoMeta($mp4, 'video/mp4');
