@@ -7,6 +7,8 @@ namespace Tests\Unit\Services\MediaArchive;
 use Psr\Log\NullLogger;
 use ReflectionClass;
 use RuntimeException;
+use Spora\Services\MediaArchive\AudioVideoDurationParser;
+use Spora\Services\MediaArchive\AudioVideoDurationProbe;
 use Spora\Services\MediaArchive\MediaType;
 use Spora\Services\MediaArchive\MetadataExtractor;
 
@@ -107,9 +109,9 @@ describe('MetadataExtractor::extractAudioVideoMeta', function (): void {
             if (!is_string($input)) {
                 throw new RuntimeException('Could not create packet timeline fixture file.');
             }
-            $extractor = new MetadataExtractor(new NullLogger(), true);
-            $timeline = (new ReflectionClass($extractor))->getMethod('invokePacketTimeline');
-            expect($timeline->invoke($extractor, $bin, $input, microtime(true) + 2.0))->toBe(0.04);
+            $probe = new AudioVideoDurationProbe(new NullLogger(), true);
+            $timeline = (new ReflectionClass($probe))->getMethod('invokePacketTimeline');
+            expect($timeline->invoke($probe, $bin, $input, microtime(true) + 2.0))->toBe(0.04);
         } finally {
             @unlink($bin);
             if (is_string($input)) {
@@ -119,23 +121,25 @@ describe('MetadataExtractor::extractAudioVideoMeta', function (): void {
     });
 
     it('derives duration from audio stream time-base ticks when format duration is absent', function (): void {
-        $extractor = makeExtractor();
-        $method = (new ReflectionClass($extractor))->getMethod('extractDuration');
-        expect($method->invoke(
-            $extractor,
+        $parser = new AudioVideoDurationParser(new NullLogger());
+        expect($parser->probeDuration(
             '{"format":{},"streams":[{"codec_type":"audio","duration_ts":48000,"time_base":"1/48000"}]}',
             0,
             100,
+            true,
         ))->toBe(1.0);
     });
 
     it('keeps container duration for generic video ingestion and prefers audio duration for speech metering', function (): void {
-        $extractor = makeExtractor();
-        $method = (new ReflectionClass($extractor))->getMethod('extractDuration');
+        $parser = new AudioVideoDurationParser(new NullLogger());
         $probe = '{"format":{"duration":"60.0"},"streams":[{"codec_type":"audio","duration":"10.0"}]}';
 
-        expect($method->invoke($extractor, $probe, 0, 100, false))->toBe(60.0)
-            ->and($method->invoke($extractor, $probe, 0, 100, true))->toBe(10.0);
+        expect($parser->probeDuration($probe, 0, 100, false))->toBe(60.0)
+            ->and($parser->probeDuration($probe, 0, 100, true))->toBe(10.0);
+
+        $emptyFormat = '{"format":{"duration":"0"}}';
+        expect($parser->probeDuration($emptyFormat, 0, 100, false))->toBe(0.0)
+            ->and($parser->probeDuration($emptyFormat, 0, 100, true))->toBeNull();
     });
 
     it('returns null duration when ffprobe is disabled (never throws)', function (): void {
@@ -179,7 +183,7 @@ describe('MetadataExtractor::extractAudioVideoMeta', function (): void {
             // make the test slow. We exercise the drainOnce + timeout
             // path directly via a private-method reflection call instead
             // of running the full 5s extractor deadline.
-            $extractor = new MetadataExtractor(new NullLogger(), true);
+            $extractor = new AudioVideoDurationProbe(new NullLogger(), true);
             $reflection = new ReflectionClass($extractor);
             $drain = $reflection->getMethod('drainOnce');
             // Bind as a closure so by-reference parameters survive the call.
@@ -223,7 +227,7 @@ describe('MetadataExtractor::extractAudioVideoMeta', function (): void {
 
 describe('MetadataExtractor::drainOnce', function (): void {
     it('returns DRAIN_EOF when both pipes have hit EOF', function (): void {
-        $extractor = makeExtractor();
+        $extractor = new AudioVideoDurationProbe(new NullLogger(), false);
         $reflection = new ReflectionClass($extractor);
         $drain = $reflection->getMethod('drainOnce');
         // Bind as a closure so by-reference parameters survive the call.

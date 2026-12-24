@@ -646,6 +646,17 @@ final class ContainerDefinitions
                 );
             },
 
+            SpeechTranscriber::class => static fn(ContainerInterface $c): SpeechTranscriber => new SpeechTranscriber(
+                $c->get(SpeechToTextRegistry::class),
+                $c->get(MediaAssetReader::class),
+                $c->get(MediaArchiveService::class),
+                $c->get(LoggerInterface::class),
+                $c->get(UsageMeterInterface::class),
+                $c->get(MetadataExtractor::class),
+                $c->get(PrincipalService::class),
+                $c->get(AgentServiceInterface::class),
+            ),
+
             MediaIngestDecoder::class => static fn(): MediaIngestDecoder => new MediaIngestDecoder(),
 
             TaskMediaCapabilityService::class => static function (ContainerInterface $c): TaskMediaCapabilityService {
@@ -826,19 +837,6 @@ final class ContainerDefinitions
                         : null,
                 );
             },
-            SpeechTranscriber::class => static function (ContainerInterface $c): SpeechTranscriber {
-                return new SpeechTranscriber(
-                    $c->get(SpeechToTextRegistry::class),
-                    $c->get(MediaAssetReader::class),
-                    $c->get(MediaArchiveService::class),
-                    $c->get(LoggerInterface::class),
-                    $c->get(UsageMeterInterface::class),
-                    $c->get(MetadataExtractor::class),
-                    $c->get(PrincipalService::class),
-                    $c->get(AgentServiceInterface::class),
-                );
-            },
-
             'app_apps' => [
                 PluginsApp::class,
             ],

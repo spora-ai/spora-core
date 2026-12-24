@@ -333,6 +333,67 @@ function configureFlowGlobalSpeechProvider(array $fx): void
     ]);
 }
 
+function configureFlowUserSpeechProvider(array $fx, int $principalId): void
+{
+    $provider = new OpenAiCompatibleTranscriber(new MockHttpClient(), $fx['toolConfig']);
+    $registry = new SpeechToTextRegistry([$provider], $fx['principalService']);
+    $persistence = new SpeechProviderConfigPersistence(
+        $fx['security'],
+        new SpeechProviderConfigValidator($registry),
+        static fn(): SpeechToTextRegistry => $registry,
+    );
+    $configId = (int) Capsule::table('speech_provider_configurations')->insertGetId([
+        'principal_id' => $principalId,
+        'provider_class' => OpenAiCompatibleTranscriber::class,
+        'display_name' => 'Flow user speech',
+        'settings' => $persistence->encodeSettingsString(OpenAiCompatibleTranscriber::class, [
+            'api_key' => 'sk-flow-user',
+            'base_url' => 'https://api.openai.com/v1',
+            'model' => 'gpt-transcribe',
+        ]),
+        'is_default' => false,
+        'is_global' => false,
+        'created_at' => date('Y-m-d H:i:s'),
+        'updated_at' => date('Y-m-d H:i:s'),
+    ]);
+    Capsule::table('principal_preferences')->insert([
+        'principal_id' => $principalId,
+        'preferred_speech_config_id' => $configId,
+        'created_at' => date('Y-m-d H:i:s'),
+        'updated_at' => date('Y-m-d H:i:s'),
+    ]);
+}
+
+test('no-agent metering accepts a user-scoped provider configuration', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-user-config@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    configureFlowUserSpeechProvider($fx, $userPrincipalId);
+    $meter = new FlowSpeechMeter();
+    $http = new MockHttpClient([new MockResponse(json_encode(['text' => 'Personal transcript'], JSON_THROW_ON_ERROR))]);
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($http->getRequestsCount())->toBe(1)
+        ->and($meter->evaluated[0][0]->agentId)->toBe(0)
+        ->and($meter->evaluated[0][0]->principalId)->toBe($userPrincipalId)
+        ->and($meter->evaluated[0][1]->installationPaid)->toBeFalse()
+        ->and($meter->settled)->toHaveCount(1);
+});
+
 test('metered global transcription settles exact provider identity, user payer, and provider duration', function (): void {
     $fx = buildFlowFixtures();
     $userId = bootAuth($fx['auth'], 'metered-global@example.com', 'Password1!');
