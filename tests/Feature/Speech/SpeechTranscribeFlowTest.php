@@ -433,10 +433,45 @@ test('metered global transcription settles exact provider identity, user payer, 
         ->and($admission->model)->toBe('gpt-transcribe')
         ->and($admission->installationPaid)->toBeTrue()
         ->and($admission->durationMs)->toBeNull()
+        ->and($settled->operationId)->toBe($admission->operationId)
         ->and($settledContext)->toBe($admissionContext)
         ->and($settled->durationMs)->toBe(37500.0)
         ->and($meter->cancelled)->toBe(0)
         ->and(MediaAsset::query()->find($asset->id)?->transcript)->toBe('Metered transcript');
+});
+
+test('repeated transcriptions of one media asset receive distinct operation IDs', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-repeat@example.com', 'Password1!');
+    configureFlowGlobalSpeechProvider($fx);
+    $http = new MockHttpClient([
+        new MockResponse(json_encode(['text' => 'First transcript'], JSON_THROW_ON_ERROR)),
+        new MockResponse(json_encode(['text' => 'Second transcript'], JSON_THROW_ON_ERROR)),
+    ]);
+    $meter = new FlowSpeechMeter();
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $first = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+    $second = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($first->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($second->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($meter->evaluated)->toHaveCount(2)
+        ->and($meter->settled)->toHaveCount(2)
+        ->and($meter->settled[0][1]->operationId)->toBe($meter->evaluated[0][1]->operationId)
+        ->and($meter->settled[1][1]->operationId)->toBe($meter->evaluated[1][1]->operationId)
+        ->and($meter->evaluated[0][1]->operationId)->not->toBe($meter->evaluated[1][1]->operationId);
 });
 
 test('metered company-agent transcription charges the agent principal even with a global provider', function (): void {

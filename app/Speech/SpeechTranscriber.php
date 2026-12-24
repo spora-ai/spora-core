@@ -258,6 +258,7 @@ final class SpeechTranscriber
             $call['duration_ms'] ?? $result->durationMs,
             $subject->installationPaid,
             $language,
+            $subject->operationId,
         );
         $decision = $this->metering->settleSpeech(
             $call['context'],
