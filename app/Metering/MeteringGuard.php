@@ -4,18 +4,16 @@ declare(strict_types=1);
 
 namespace Spora\Metering;
 
+use Closure;
 use Psr\Log\LoggerInterface;
 use Throwable;
 
 /**
  * The only path the core uses to reach a {@see UsageMeterInterface}.
  *
- * A meter is plugin code running inside the agent loop, so it can throw — a
- * database hiccup, a bug, a price book that does not parse. Every call is
- * wrapped: the exception is logged at ERROR and the call proceeds as if the
- * meter had answered "allow". **A broken meter never stops work**; the one
- * thing that stops a run is a hard decision the meter returned, which is a
- * value rather than an exception and passes through untouched.
+ * Meter exceptions are logged at ERROR. Agent runs continue when the meter
+ * throws and stop when it returns a hard decision. Speech meters opt into
+ * stricter checkpoints so a transcript can only be released after settlement.
  */
 final class MeteringGuard
 {
@@ -37,6 +35,12 @@ final class MeteringGuard
         return !$this->meter instanceof NullUsageMeter;
     }
 
+    /** Speech is opt-in only when a meter supports both charge checkpoints. */
+    public function supportsSpeech(): bool
+    {
+        return is_callable([$this->meter, 'evaluateSpeech']) && is_callable([$this->meter, 'settleSpeech']);
+    }
+
     public function evaluate(MeteringContext $context, MeteringSubject $subject): ?UsageDecision
     {
         try {
@@ -45,6 +49,37 @@ final class MeteringGuard
             $this->logFailure('evaluate', $context, $subject->kind(), $e);
             return null;
         }
+    }
+
+    /** Optional speech-specific preflight supported by newer meters. */
+    public function evaluateSpeech(MeteringContext $context, SpeechSubject $subject): ?UsageDecision
+    {
+        $method = [$this->meter, 'evaluateSpeech'];
+        if (!is_callable($method)) {
+            return null;
+        }
+        try {
+            return $method($context, $subject);
+        } catch (Throwable $e) {
+            $this->logFailure('evaluateSpeech', $context, MeteringSubject::KIND_SPEECH, $e);
+            return new UsageDecision('Speech usage check failed.', scope: 'speech:admission');
+        }
+    }
+
+    /** Let a newer meter atomically settle usage and persist the transcript. */
+    public function settleSpeech(MeteringContext $context, SpeechSubject $subject, Closure $persistTranscript): ?UsageDecision
+    {
+        $method = [$this->meter, 'settleSpeech'];
+        if (is_callable($method)) {
+            try {
+                return $method($context, $subject, $persistTranscript);
+            } catch (Throwable $e) {
+                $this->logFailure('settleSpeech', $context, MeteringSubject::KIND_SPEECH, $e);
+                return new UsageDecision('Speech usage settlement failed.', scope: 'speech:settlement');
+            }
+        }
+        $persistTranscript();
+        return null;
     }
 
     /**
@@ -86,7 +121,7 @@ final class MeteringGuard
     private function logFailure(string $operation, MeteringContext $context, string $kind, Throwable $e): void
     {
         try {
-            $this->logger?->error('Usage meter failed — the call proceeds', [
+            $this->logger?->error('Usage meter failed', [
                 'operation'       => $operation,
                 'kind'            => $kind,
                 'task_id'         => $context->taskId,

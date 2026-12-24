@@ -6,8 +6,18 @@ namespace Spora\Speech;
 
 use Psr\Log\LoggerInterface;
 use Spora\Http\Exceptions\SpeechTranscribeException;
+use Spora\Metering\MeteringContext;
+use Spora\Metering\MeteringGuard;
+use Spora\Metering\NullUsageMeter;
+use Spora\Metering\SpeechSubject;
+use Spora\Metering\UsageMeterInterface;
+use Spora\Models\Agent;
+use Spora\Models\Principal;
 use Spora\Services\MediaArchive\MediaArchiveService;
 use Spora\Services\MediaArchive\MediaAssetReader;
+use Spora\Services\MediaArchive\MetadataExtractor;
+use Spora\Services\PrincipalService;
+use Throwable;
 
 /**
  * The one place a recording becomes text.
@@ -34,12 +44,19 @@ use Spora\Services\MediaArchive\MediaAssetReader;
  */
 final class SpeechTranscriber
 {
+    private readonly MeteringGuard $metering;
+
     public function __construct(
         private readonly SpeechToTextRegistry $registry,
         private readonly MediaAssetReader $mediaReader,
         private readonly MediaArchiveService $mediaArchive,
         private readonly ?LoggerInterface $logger = null,
-    ) {}
+        ?UsageMeterInterface $usageMeter = null,
+        private readonly ?MetadataExtractor $metadataExtractor = null,
+        private readonly ?PrincipalService $principalService = null,
+    ) {
+        $this->metering = new MeteringGuard($usageMeter ?? new NullUsageMeter(), $logger);
+    }
 
     /**
      * Transcribe an asset the caller owns.
@@ -96,13 +113,80 @@ final class SpeechTranscriber
     ): TranscriptionResult {
         $provider = $this->requireConfiguredProvider($userId, $agentId);
         $asset = $this->loadAsset($mediaId, $ownerUserId);
-        $result = $this->callProvider($provider, $asset, $language, $userId);
+        if (!$this->metering->supportsSpeech()) {
+            $result = $this->callProvider($provider, $asset, $language, $userId);
+            $this->mediaArchive->writeTranscript($mediaId, $result);
+            return $result;
+        }
+        $context = $this->meteringContext($agentId, $userId);
+        $identity = $this->registry->meteringIdentity($provider);
+        $probe = $this->metadataExtractor?->extractAudioVideoMeta($asset['bytes'], $asset['mime']);
+        $durationMs = isset($probe['duration_seconds']) ? $probe['duration_seconds'] * 1000 : null;
+        $subject = new SpeechSubject(
+            $identity['provider'],
+            $identity['model'],
+            $mediaId,
+            $durationMs,
+            $this->registry->effectiveConfigurationIsGlobal(),
+            $language,
+        );
+        $decision = $this->metering->evaluateSpeech($context, $subject);
+        if ($decision?->isHard()) {
+            throw SpeechTranscribeException::usageLimit($decision->reason);
+        }
 
-        // Cached on the row so a re-render of the asset reuses the
-        // transcript instead of paying the provider again.
-        $this->mediaArchive->writeTranscript($mediaId, $result);
+        try {
+            $result = $this->callProvider($provider, $asset, $language, $userId);
+        } catch (Throwable $e) {
+            $this->metering->cancelReservation($context);
+            throw $e;
+        }
+        $settledSubject = new SpeechSubject(
+            $subject->provider,
+            $subject->model,
+            $mediaId,
+            $durationMs ?? $result->durationMs,
+            $subject->installationPaid,
+            $language,
+        );
+        $decision = $this->metering->settleSpeech(
+            $context,
+            $settledSubject,
+            fn() => $this->mediaArchive->writeTranscript($mediaId, $result),
+        );
+        if ($decision?->isHard()) {
+            $this->metering->cancelReservation($context);
+            throw SpeechTranscribeException::usageLimit($decision->reason);
+        }
 
         return $result;
+    }
+
+    private function meteringContext(int $agentId, int $userId): MeteringContext
+    {
+        $agent = $agentId > 0 ? Agent::find($agentId) : null;
+        $principalId = $agentId > 0
+            ? ($agent?->principal_id !== null ? (int) $agent->principal_id : 0)
+            : $this->userPrincipalId($userId);
+        return new MeteringContext(
+            0,
+            $agentId,
+            $principalId,
+            $userId > 0 ? $userId : null,
+            false,
+        );
+    }
+
+    private function userPrincipalId(int $userId): int
+    {
+        if ($userId <= 0) {
+            return 0;
+        }
+        if ($this->principalService !== null) {
+            return (int) $this->principalService->ensureUserPrincipal($userId)->id;
+        }
+        $id = Principal::query()->where('type', Principal::TYPE_USER)->where('user_id', $userId)->value('id');
+        return $id === null ? 0 : (int) $id;
     }
 
     /**

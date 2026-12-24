@@ -6,6 +6,7 @@ namespace Tests\Unit\Services\MediaArchive;
 
 use Psr\Log\NullLogger;
 use ReflectionClass;
+use RuntimeException;
 use Spora\Services\MediaArchive\MediaType;
 use Spora\Services\MediaArchive\MetadataExtractor;
 
@@ -96,6 +97,38 @@ describe('MetadataExtractor::extractImageMeta', function (): void {
 });
 
 describe('MetadataExtractor::extractAudioVideoMeta', function (): void {
+    it('uses the audio packet timeline when ffprobe has no finite format or stream duration', function (): void {
+        $bin = sys_get_temp_dir() . '/spora-fake-ffprobe-packets-' . bin2hex(random_bytes(4));
+        file_put_contents($bin, "#!/bin/sh\nprintf '0.000000,0.000000,0.020000\\n0.020000,0.020000,0.020000\\n'\n");
+        chmod($bin, 0755);
+        $input = tempnam(sys_get_temp_dir(), 'spora-packet-input-');
+
+        try {
+            if (!is_string($input)) {
+                throw new RuntimeException('Could not create packet timeline fixture file.');
+            }
+            $extractor = new MetadataExtractor(new NullLogger(), true);
+            $timeline = (new ReflectionClass($extractor))->getMethod('invokePacketTimeline');
+            expect($timeline->invoke($extractor, $bin, $input, microtime(true) + 2.0))->toBe(0.04);
+        } finally {
+            @unlink($bin);
+            if (is_string($input)) {
+                @unlink($input);
+            }
+        }
+    });
+
+    it('derives duration from audio stream time-base ticks when format duration is absent', function (): void {
+        $extractor = makeExtractor();
+        $method = (new ReflectionClass($extractor))->getMethod('extractDuration');
+        expect($method->invoke(
+            $extractor,
+            '{"format":{},"streams":[{"codec_type":"audio","duration_ts":48000,"time_base":"1/48000"}]}',
+            0,
+            100,
+        ))->toBe(1.0);
+    });
+
     it('returns null duration when ffprobe is disabled (never throws)', function (): void {
         $mp4 = pack('N', 32) . 'ftyp' . 'isom' . str_repeat("\x00", 64);
         $result = makeExtractor(false)->extractAudioVideoMeta($mp4, 'video/mp4');

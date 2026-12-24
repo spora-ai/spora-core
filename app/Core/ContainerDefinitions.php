@@ -114,6 +114,7 @@ use Spora\Http\UserPictureController;
 use Spora\Http\UserPreferenceController;
 use Spora\Http\UserProfileController;
 use Spora\I18n\Translator;
+use Spora\Metering\UsageMeterInterface;
 use Spora\Plugins\PluginLoader;
 use Spora\Security\CsrfTokenService;
 use Spora\Services\AgentAdmissionPolicy;
@@ -823,6 +824,17 @@ final class ContainerDefinitions
                     static fn(): ?SpeechProviderConfigPersistence => $c->has(SpeechProviderConfigPersistence::class)
                         ? $c->get(SpeechProviderConfigPersistence::class)
                         : null,
+                );
+            },
+            SpeechTranscriber::class => static function (ContainerInterface $c): SpeechTranscriber {
+                return new SpeechTranscriber(
+                    $c->get(SpeechToTextRegistry::class),
+                    $c->get(MediaAssetReader::class),
+                    $c->get(MediaArchiveService::class),
+                    $c->get(LoggerInterface::class),
+                    $c->get(UsageMeterInterface::class),
+                    $c->get(MetadataExtractor::class),
+                    $c->get(PrincipalService::class),
                 );
             },
 

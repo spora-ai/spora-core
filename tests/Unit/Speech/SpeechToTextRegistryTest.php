@@ -22,6 +22,7 @@ use Spora\Speech\TranscriptionResult;
  * lookup + source attribution.
  */
 
+#[Spora\Tools\Attributes\ToolSetting(key: 'model', label: 'Model', type: 'text', default: 'stub-default')]
 final class StubConfiguredProvider implements SpeechToTextProviderInterface
 {
     /** @var array<string, mixed> */
@@ -596,6 +597,42 @@ test('configuredProvider() pushes decoded v2 settings into bindSettings() on tie
     // instead of forcing them to read from `tool_user_settings`.
     /** @var Spora\Speech\OpenAiCompatibleTranscriber $configured */
     expect($configured->boundSettings())->toBe(['api_key' => 'sk-from-v2']);
+});
+
+test('metering identity uses provider class and bound model instead of the config label', function (): void {
+    $userId = 22;
+    $userPrincipalId = createUserPrincipalPublic($userId);
+    $stub = new StubConfiguredProvider();
+    $registry = buildRegistry([$stub]);
+    $security = new Spora\Core\SecurityManager(str_repeat("\0", SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
+    $validator = new Spora\Services\SpeechProviderConfigValidator($registry);
+    $persistence = new Spora\Services\SpeechProviderConfigPersistence(
+        $security,
+        $validator,
+        static fn(): SpeechToTextRegistry => $registry,
+    );
+    $configId = (int) Illuminate\Database\Capsule\Manager::table('speech_provider_configurations')->insertGetId([
+        'principal_id' => $userPrincipalId,
+        'provider_class' => StubConfiguredProvider::class,
+        'display_name' => 'Renamed operator label',
+        'settings' => $persistence->encodeSettingsString(StubConfiguredProvider::class, ['model' => 'custom-model']),
+        'is_default' => false,
+        'is_global' => false,
+        'created_at' => date('Y-m-d H:i:s'),
+        'updated_at' => date('Y-m-d H:i:s'),
+    ]);
+    Illuminate\Database\Capsule\Manager::table('principal_preferences')->insert([
+        'principal_id' => $userPrincipalId,
+        'preferred_speech_config_id' => $configId,
+        'created_at' => date('Y-m-d H:i:s'),
+        'updated_at' => date('Y-m-d H:i:s'),
+    ]);
+
+    $provider = $registry->configuredProvider($userId);
+    expect($registry->meteringIdentity($provider))->toBe([
+        'provider' => 'StubConfiguredProvider',
+        'model' => 'custom-model',
+    ]);
 });
 
 test('configuredProvider() returns null when no FK config exists', function (): void {

@@ -127,6 +127,22 @@ test('the container exposes the settings store and the shared-settings resolver'
         ->and($container->get(Spora\Tools\HttpTimeoutResolver::class))->toBeInstanceOf(Spora\Tools\HttpTimeoutResolver::class);
 });
 
+test('the real container injects the configured meter and duration extractor into speech transcription', function (): void {
+    $container = containerResolutionContainer();
+    $transcriber = $container->get(Spora\Speech\SpeechTranscriber::class);
+
+    expect($transcriber)->toBeInstanceOf(Spora\Speech\SpeechTranscriber::class)
+        ->and((new ReflectionProperty($transcriber, 'metadataExtractor'))->getValue($transcriber))
+            ->toBeInstanceOf(Spora\Services\MediaArchive\MetadataExtractor::class)
+        ->and((new ReflectionProperty($transcriber, 'principalService'))->getValue($transcriber))
+            ->toBeInstanceOf(Spora\Services\PrincipalService::class)
+        ->and((new ReflectionProperty(
+            (new ReflectionProperty($transcriber, 'metering'))->getValue($transcriber),
+            'meter',
+        ))->getValue((new ReflectionProperty($transcriber, 'metering'))->getValue($transcriber)))
+            ->toBeInstanceOf(Spora\Metering\NullUsageMeter::class);
+});
+
 test('the shared-settings resolver is bound to the plugin list, not autowired empty', function (): void {
     // PHP-DI would autowire `new SharedSettingsResolver()` with its default
     // empty array. That looks wired and silently shares nothing, which is the

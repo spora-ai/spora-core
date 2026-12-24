@@ -39,6 +39,7 @@ final class MetadataExtractor
 
     /** Return code from {@see drainOnce()} — partial read; loop again. */
     private const DRAIN_PROGRESS = 3;
+    private const DRAIN_OUTPUT_LIMIT = 4;
 
     /**
      * Hard ceiling on how long we wait for ffprobe's stdout/stderr to
@@ -47,6 +48,7 @@ final class MetadataExtractor
      * request worker.
      */
     private const FFPROBE_TIMEOUT_SECONDS = 5.0;
+    private const FFPROBE_OUTPUT_LIMIT_BYTES = 8_388_608;
 
     /** Path probe cache — kept on the instance to avoid repeated stat()s. */
     private ?bool $ffprobePathChecked = null;
@@ -182,7 +184,12 @@ final class MetadataExtractor
             return null;
         }
         try {
-            return $this->invokeFfprobe($binary, $tmp, $bytes);
+            $deadline = microtime(true) + self::FFPROBE_TIMEOUT_SECONDS;
+            $duration = $this->invokeFfprobe($binary, $tmp, $bytes, $deadline);
+            if ($this->isPositiveFiniteDuration($duration)) {
+                return $duration;
+            }
+            return $this->invokePacketTimeline($binary, $tmp, $deadline);
         } catch (Throwable $e) {
             $this->logger->warning('MetadataExtractor: ffprobe threw', [
                 'error' => $e->getMessage(),
@@ -229,13 +236,12 @@ final class MetadataExtractor
      * Spawn ffprobe and decode its JSON output. Returns the duration in
      * seconds, or null on any failure (logged, never thrown).
      */
-    private function invokeFfprobe(string $binary, string $tmp, string $bytes): ?float
+    private function invokeFfprobe(string $binary, string $tmp, string $bytes, float $deadline): ?float
     {
         $handle = $this->spawnFfprobe($binary, $tmp);
         if ($handle === null) {
             return null;
         }
-        $deadline = microtime(true) + self::FFPROBE_TIMEOUT_SECONDS;
         $stdout = $this->drainFfprobePipes($handle, $deadline);
         $exit = proc_close($handle['proc']);
 
@@ -264,7 +270,82 @@ final class MetadataExtractor
             return null;
         }
 
-        return $this->parseDuration($decoded['format']['duration'] ?? null);
+        $formatDuration = $this->parseDuration($decoded['format']['duration'] ?? null);
+        foreach (($decoded['streams'] ?? []) as $stream) {
+            if (!is_array($stream) || ($stream['codec_type'] ?? null) !== 'audio') {
+                continue;
+            }
+            $streamDuration = $this->parseDuration($stream['duration'] ?? null);
+            if ($this->isPositiveFiniteDuration($streamDuration)) {
+                return $streamDuration;
+            }
+            $ticks = $this->parseDuration($stream['duration_ts'] ?? null);
+            $timeBase = $stream['time_base'] ?? null;
+            if ($ticks !== null && is_string($timeBase)
+                && preg_match('/^(\d+)\/(\d+)$/', $timeBase, $parts) === 1
+                && (int) $parts[2] > 0) {
+                $derived = $ticks * (int) $parts[1] / (int) $parts[2];
+                if ($this->isPositiveFiniteDuration($derived)) {
+                    return $derived;
+                }
+            }
+        }
+        return $this->isPositiveFiniteDuration($formatDuration) ? $formatDuration : null;
+    }
+
+    /** Derive audio duration from the first audio stream's packet timeline. */
+    private function invokePacketTimeline(string $binary, string $tmp, float $deadline): ?float
+    {
+        if (microtime(true) >= $deadline) {
+            return null;
+        }
+        $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        $command = [
+            $binary, '-v', 'quiet', '-protocol_whitelist', 'file,pipe',
+            '-select_streams', 'a:0', '-show_packets',
+            '-show_entries', 'packet=pts_time,dts_time,duration_time',
+            '-of', 'csv=p=0', $tmp,
+        ];
+        $proc = @proc_open($command, $descriptors, $pipes);
+        if (!is_resource($proc)) {
+            return null;
+        }
+        fclose($pipes[0]);
+        $handle = ['proc' => $proc, 'pipes' => $pipes];
+        $stdout = $this->drainFfprobePipes($handle, $deadline);
+        $exit = proc_close($proc);
+        if ($exit !== 0 || $stdout === null) {
+            return null;
+        }
+        return $this->packetTimelineDuration($stdout);
+    }
+
+    private function packetTimelineDuration(string $packets): ?float
+    {
+        $first = null;
+        $last = null;
+        foreach (explode("\n", $packets) as $line) {
+            $fields = explode(',', trim($line));
+            if (count($fields) < 3) {
+                continue;
+            }
+            $pts = $this->parseDuration($fields[0]);
+            $dts = $this->parseDuration($fields[1]);
+            $packetDuration = $this->parseDuration($fields[2]);
+            $start = $pts ?? $dts;
+            if ($start === null || $packetDuration === null || $packetDuration < 0) {
+                continue;
+            }
+            $first = $first === null ? $start : min($first, $start);
+            $last = $last === null ? $start + $packetDuration : max($last, $start + $packetDuration);
+        }
+        $duration = $first === null || $last === null ? null : $last - $first;
+        return $this->isPositiveFiniteDuration($duration) ? $duration : null;
+    }
+
+    private function isPositiveFiniteDuration(?float $duration): bool
+    {
+        return $duration !== null && is_finite($duration) && $duration > 0;
     }
 
     /**
@@ -285,6 +366,7 @@ final class MetadataExtractor
         $cmd = [
             $binary,
             '-v', 'quiet',
+            '-protocol_whitelist', 'file,pipe',
             '-print_format', 'json',
             '-show_format',
             '-show_streams',
@@ -338,8 +420,10 @@ final class MetadataExtractor
 
         if ($terminated !== self::DRAIN_EOF) {
             proc_terminate($handle['proc']);
-            $this->logger->warning('MetadataExtractor: ffprobe exceeded timeout; terminating', [
+            $this->logger->warning('MetadataExtractor: ffprobe analysis was terminated', [
+                'reason' => $terminated === self::DRAIN_OUTPUT_LIMIT ? 'output_limit' : 'timeout',
                 'timeout_seconds' => self::FFPROBE_TIMEOUT_SECONDS,
+                'output_limit_bytes' => self::FFPROBE_OUTPUT_LIMIT_BYTES,
             ]);
             return null;
         }
@@ -372,7 +456,9 @@ final class MetadataExtractor
                 $status = self::DRAIN_EOF;
             } elseif ($this->selectPipes($read, $remaining)) {
                 $this->accumulateChunks($read, $stdout, $stdoutBuf);
-                $status = self::DRAIN_PROGRESS;
+                $status = strlen($stdoutBuf) > self::FFPROBE_OUTPUT_LIMIT_BYTES
+                    ? self::DRAIN_OUTPUT_LIMIT
+                    : self::DRAIN_PROGRESS;
             }
         }
 

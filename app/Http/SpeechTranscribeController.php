@@ -8,7 +8,7 @@ use JsonException;
 use OpenApi\Attributes as OA;
 use Spora\Auth\AuthService;
 use Spora\Http\Exceptions\SpeechTranscribeException;
-use Spora\Services\AgentService;
+use Spora\Services\AgentServiceInterface;
 use Spora\Speech\SpeechToTextException;
 use Spora\Speech\SpeechTranscriber;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -52,7 +52,7 @@ final class SpeechTranscribeController
     public function __construct(
         private readonly SpeechTranscriber $transcriber,
         private readonly AuthService $auth,
-        private readonly AgentService $agentService,
+        private readonly AgentServiceInterface $agentService,
     ) {}
 
     #[OA\Post(
@@ -92,6 +92,7 @@ final class SpeechTranscribeController
                 ),
             ),
             new OA\Response(response: 422, description: 'INVALID_AUDIO or validation error'),
+            new OA\Response(response: 429, description: 'USAGE_LIMIT_EXCEEDED'),
             new OA\Response(response: 404, description: 'MEDIA_NOT_FOUND'),
             new OA\Response(response: 502, description: 'SPEECH_PROVIDER_FAILED'),
             new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE'),
