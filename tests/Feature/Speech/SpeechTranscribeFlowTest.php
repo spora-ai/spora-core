@@ -6,6 +6,8 @@ namespace Tests\Feature\Speech;
 
 use Closure;
 use Illuminate\Database\Capsule\Manager as Capsule;
+use Mockery;
+use RuntimeException;
 use Spora\Auth\AuthService;
 use Spora\Core\Paths;
 use Spora\Core\SecurityManager;
@@ -22,6 +24,7 @@ use Spora\Models\Principal;
 use Spora\Services\AgentPictures\AgentPictureService;
 use Spora\Services\AgentPrincipalService;
 use Spora\Services\AgentService;
+use Spora\Services\AgentServiceInterface;
 use Spora\Services\AutoAssetStore;
 use Spora\Services\DatabaseAssetStore;
 use Spora\Services\GroupService;
@@ -139,7 +142,7 @@ function buildFlowController(
     PrincipalService $principalService,
     ToolConfigService $toolConfig,
     MockHttpClient $http,
-    AgentService $agentService,
+    AgentServiceInterface $agentService,
     MediaArchiveService $mediaArchive,
     MediaAssetReader $reader,
     string $providerClass = OpenAiCompatibleTranscriber::class,
@@ -167,7 +170,7 @@ function buildFlowControllerWithSpeechPersistence(
     PrincipalService $principalService,
     ToolConfigService $toolConfig,
     MockHttpClient $http,
-    AgentService $agentService,
+    AgentServiceInterface $agentService,
     MediaArchiveService $mediaArchive,
     MediaAssetReader $reader,
     SecurityManager $security,
@@ -541,6 +544,48 @@ test('metered transcription cancels admission if agent ownership changes before 
         ->and($meter->settled)->toBe([]);
 });
 
+test('metered transcription cancels admission when post-preflight authorization lookup throws', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-agent-auth-error@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    $agent = $fx['agentService']->createAgent($userId, ['name' => 'Authorization race agent'], $userPrincipalId);
+    configureFlowGlobalSpeechProvider($fx);
+    $lookups = 0;
+    $agentService = Mockery::mock(AgentServiceInterface::class);
+    $agentService->shouldReceive('getAgent')->times(4)->andReturnUsing(
+        static function () use (&$lookups, $agent): mixed {
+            $lookups++;
+            if ($lookups === 4) {
+                throw new RuntimeException('authorization lookup failed');
+            }
+
+            return $agent;
+        },
+    );
+    $meter = new FlowSpeechMeter();
+    $http = new MockHttpClient([new MockResponse('{}')]);
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $agentService,
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id, 'agent_id' => $agent->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and($http->getRequestsCount())->toBe(0)
+        ->and($meter->evaluated)->toHaveCount(1)
+        ->and($meter->cancelled)->toBe(1)
+        ->and($meter->settled)->toBe([]);
+});
+
 test('retired media during speech processing fails settlement and never returns a transcript', function (): void {
     $fx = buildFlowFixtures();
     $userId = bootAuth($fx['auth'], 'metered-retired-media@example.com', 'Password1!');
@@ -598,7 +643,7 @@ test('speech preflight denial happens before the provider and a provider failure
 
     $meter = new FlowSpeechMeter();
     $http = new MockHttpClient([new MockResponse('provider unavailable', ['http_code' => 503])]);
-    $controller = buildFlowController(
+    $controller = buildFlowControllerWithSpeechPersistence(
         $fx['auth'],
         $fx['principalService'],
         $fx['toolConfig'],
@@ -606,11 +651,13 @@ test('speech preflight denial happens before the provider and a provider failure
         $fx['agentService'],
         $fx['mediaArchive'],
         $fx['reader'],
-        usageMeter: $meter,
+        $fx['security'],
+        $meter,
     );
     $failed = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
 
     expect($failed->getStatusCode())->toBe(Response::HTTP_BAD_GATEWAY)
+        ->and($http->getRequestsCount())->toBe(1)
         ->and($meter->evaluated)->toHaveCount(1)
         ->and($meter->settled)->toBe([])
         ->and($meter->cancelled)->toBe(1)

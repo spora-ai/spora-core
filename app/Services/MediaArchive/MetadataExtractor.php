@@ -33,7 +33,7 @@ final class MetadataExtractor
     private readonly AudioVideoDurationProbe $durationProbe;
 
     public function __construct(
-        private readonly LoggerInterface $logger,
+        LoggerInterface $logger,
         bool $ffprobeEnabled = false,
     ) {
         $this->durationProbe = new AudioVideoDurationProbe($logger, $ffprobeEnabled);

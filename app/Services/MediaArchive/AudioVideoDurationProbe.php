@@ -16,6 +16,7 @@ final class AudioVideoDurationProbe
     private const DRAIN_OUTPUT_LIMIT = 4;
     private const FFPROBE_TIMEOUT_SECONDS = 5.0;
     private const FFPROBE_OUTPUT_LIMIT_BYTES = 8_388_608;
+    private const STDERR_CHUNK_BYTES = 8_192;
 
     private ?bool $ffprobePathChecked = null;
     private ?string $ffprobePath = null;
@@ -202,7 +203,10 @@ final class AudioVideoDurationProbe
     private function accumulateChunks(array $read, $stdout, string &$stdoutBuffer): void
     {
         foreach ($read as $stream) {
-            $chunk = stream_get_contents($stream);
+            $length = $stream === $stdout
+                ? max(1, self::FFPROBE_OUTPUT_LIMIT_BYTES - strlen($stdoutBuffer) + 1)
+                : self::STDERR_CHUNK_BYTES;
+            $chunk = stream_get_contents($stream, $length);
             if ($stream === $stdout && is_string($chunk)) {
                 $stdoutBuffer .= $chunk;
             }

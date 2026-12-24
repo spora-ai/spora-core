@@ -265,6 +265,29 @@ describe('MetadataExtractor::drainOnce', function (): void {
         @unlink($stdoutPath);
         @unlink($stderrPath);
     });
+
+    it('bounds each stdout and stderr read before allocating the chunk', function (): void {
+        $probe = new AudioVideoDurationProbe(new NullLogger(), false);
+        $accumulate = (new ReflectionClass($probe))->getMethod('accumulateChunks')->getClosure($probe);
+        $stdout = fopen('php://temp', 'w+b');
+        $stderr = fopen('php://temp', 'w+b');
+        if ($stdout === false || $stderr === false) {
+            $this->markTestSkipped('temporary stream unavailable');
+        }
+        fwrite($stdout, str_repeat('x', 10 * 1024 * 1024));
+        fwrite($stderr, str_repeat('e', 16 * 1024));
+        rewind($stdout);
+        rewind($stderr);
+
+        $stdoutBuffer = '';
+        $accumulate([$stdout, $stderr], $stdout, $stdoutBuffer);
+
+        expect(strlen($stdoutBuffer))->toBe(8_388_609)
+            ->and(ftell($stderr))->toBe(8_192);
+
+        fclose($stdout);
+        fclose($stderr);
+    });
 });
 
 describe('MetadataExtractor::extract dispatch', function (): void {
