@@ -30,6 +30,17 @@ function consoleGateAuthService(string $defaultRole = 'console'): array
     return [new AuthService($delight, '', '/spora', null, $defaultRole)];
 }
 
+function consoleGateAdminUserController(string $defaultRole): UserController
+{
+    [$auth] = consoleGateAuthService($defaultRole);
+    $email = 'cg-reg-operator@example.com';
+    $id = $auth->register($email, 'Password1!', 'Operator', true);
+    $auth->grantRole($id, Delight\Auth\Role::ADMIN);
+    simulateLoggedInSession($id, $email);
+
+    return new UserController($auth, makeUserService());
+}
+
 /**
  * Collect the gated route table the same way `RouteToOpenApi::build()` does.
  *
@@ -165,8 +176,7 @@ describe('registration default role', function (): void {
     });
 
     it('admin-create path (UserController::store) applies the same bundle', function (): void {
-        [$auth] = consoleGateAuthService('console');
-        $controller = new UserController($auth, makeUserService());
+        $controller = consoleGateAdminUserController('console');
 
         $response = $controller->store(jsonRequest('POST', '/api/v1/users', [
             'email' => 'cg-reg-admin@example.com',
@@ -181,8 +191,7 @@ describe('registration default role', function (): void {
     });
 
     it('admin-create path with default=none leaves the new user roleless', function (): void {
-        [$auth] = consoleGateAuthService('none');
-        $controller = new UserController($auth, makeUserService());
+        $controller = consoleGateAdminUserController('none');
 
         $response = $controller->store(jsonRequest('POST', '/api/v1/users', [
             'email' => 'cg-reg-admin-none@example.com',
