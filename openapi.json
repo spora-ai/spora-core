@@ -3216,7 +3216,7 @@
                                         "nullable": true
                                     },
                                     "agent_id": {
-                                        "description": "Optional agent id (must be visible to the caller). Omitted ids may use an authorized agent linked to the readable media when speech metering is enabled; zero keeps caller-scoped settings.",
+                                        "description": "Optional agent id (must be visible to the caller). Omitted, null and zero use the caller-scoped provider settings.",
                                         "type": "integer",
                                         "nullable": true
                                     }
@@ -3233,7 +3233,7 @@
                         "description": "INVALID_AUDIO or validation error"
                     },
                     "429": {
-                        "description": "USAGE_LIMIT_EXCEEDED"
+                        "description": "USAGE_LIMIT_EXCEEDED. A limit can be reached at admission or settlement. Do not retry automatically."
                     },
                     "500": {
                         "description": "SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically."
@@ -4265,7 +4265,7 @@
                         "description": "INVALID_AUDIO or validation error"
                     },
                     "429": {
-                        "description": "USAGE_LIMIT_EXCEEDED"
+                        "description": "USAGE_LIMIT_EXCEEDED. A limit can be reached at admission or settlement. Do not retry automatically."
                     },
                     "500": {
                         "description": "SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically."
@@ -4393,7 +4393,7 @@
                         "description": "INVALID_AUDIO or validation error"
                     },
                     "429": {
-                        "description": "USAGE_LIMIT_EXCEEDED"
+                        "description": "USAGE_LIMIT_EXCEEDED. A limit can be reached at admission or settlement. Do not retry automatically."
                     },
                     "500": {
                         "description": "SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically."

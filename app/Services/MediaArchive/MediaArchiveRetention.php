@@ -177,7 +177,9 @@ final class MediaArchiveRetention
         $asset = MediaAsset::query()->whereKey($id)->lockForUpdate()->first();
         $deleted = false;
 
-        if ($asset !== null) {
+        // The candidate list is advisory: a user may keep an asset after
+        // selection but before this row is locked and reloaded.
+        if ($asset !== null && (bool) $asset->is_temporary) {
             // Delete derivative payloads before the parent. Tied timestamps
             // can otherwise make a derivative row disappear before its parent
             // cascade has a chance to remove the derivative file.

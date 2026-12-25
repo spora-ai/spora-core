@@ -19,6 +19,7 @@ use Spora\Metering\SpeechSubject;
 use Spora\Metering\ToolUsage;
 use Spora\Metering\UsageDecision;
 use Spora\Metering\UsageMeterInterface;
+use Spora\Models\GroupMembership;
 use Spora\Models\MediaAsset;
 use Spora\Models\Principal;
 use Spora\Services\AgentPictures\AgentPictureService;
@@ -448,6 +449,68 @@ test('no-agent metering attributes group-preference speech to the selected group
         ->and($meter->settled[1][0]->principalId)->toBe($groupPrincipalId);
 });
 
+test('metered group-preference access is rechecked before dispatch and after provider return', function (): void {
+    $fx = buildFlowFixtures();
+    $ownerUserId = bootAuth($fx['auth'], 'speech-group-access-owner@example.com', 'Password1!');
+    $groupService = new GroupService($fx['principalService']);
+    $group = $groupService->createGroup($ownerUserId, 'Speech access-check group');
+    $userId = bootAuth($fx['auth'], 'speech-group-access-member@example.com', 'Password1!');
+    $groupService->addMember($group->id, $userId, GroupMembership::ROLE_MEMBER, $ownerUserId);
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    configureFlowUserSpeechProvider($fx, $groupPrincipalId);
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $preflightMeter = new FlowSpeechMeter(afterPreflight: static function () use ($group, $userId): void {
+        Capsule::table('group_memberships')->where('group_id', $group->id)->where('user_id', $userId)->delete();
+    });
+    $preflightHttp = new MockHttpClient([new MockResponse(json_encode(['text' => 'Must not dispatch'], JSON_THROW_ON_ERROR))]);
+    $preflightController = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $preflightHttp,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $preflightMeter,
+    );
+
+    $beforeProvider = $preflightController->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($beforeProvider->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and($preflightHttp->getRequestsCount())->toBe(0)
+        ->and($preflightMeter->cancelled)->toBe(1)
+        ->and($preflightMeter->settled)->toBe([]);
+
+    $groupService->addMember($group->id, $userId, GroupMembership::ROLE_MEMBER, $ownerUserId);
+    $providerMeter = new FlowSpeechMeter();
+    $providerHttp = new MockHttpClient(static function () use ($group, $userId): MockResponse {
+        Capsule::table('group_memberships')->where('group_id', $group->id)->where('user_id', $userId)->delete();
+        return new MockResponse(json_encode(['text' => 'Must not settle'], JSON_THROW_ON_ERROR));
+    });
+    $providerController = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $providerHttp,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $providerMeter,
+    );
+
+    $afterProvider = $providerController->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($afterProvider->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and($providerHttp->getRequestsCount())->toBe(1)
+        ->and($providerMeter->cancelled)->toBe(1)
+        ->and($providerMeter->settled)->toBe([])
+        ->and(MediaAsset::query()->find($asset->id)?->transcript)->toBeNull();
+});
+
 test('no meter and an LLM-only meter keep the caller-scoped speech path', function (): void {
     $fx = buildFlowFixtures();
     $userId = bootAuth($fx['auth'], 'legacy-meter-speech@example.com', 'Password1!');
@@ -602,9 +665,10 @@ test('metered company-agent transcription charges the agent principal even with 
         ->and($meter->settled[0][1]->durationMs)->toBe(12250.0);
 });
 
-test('metering infers an authorized agent linked to the readable media when agent_id is omitted', function (): void {
+test('omitted session agent stays caller-scoped when readable media links to an authorized agent', function (): void {
     $fx = buildFlowFixtures();
     $userId = bootAuth($fx['auth'], 'metered-inferred-agent@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
     $group = (new GroupService($fx['principalService']))->createGroup($userId, 'Inferred speech group');
     $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
         ->where('group_id', $group->id)->value('id');
@@ -629,11 +693,12 @@ test('metering infers an authorized agent linked to the readable media when agen
     $response = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
 
     expect($response->getStatusCode())->toBe(Response::HTTP_OK)
-        ->and($meter->evaluated[0][0]->agentId)->toBe((int) $agent->id)
-        ->and($meter->evaluated[0][0]->principalId)->toBe($groupPrincipalId);
+        ->and($meter->evaluated[0][0]->agentId)->toBe(0)
+        ->and($meter->evaluated[0][0]->principalId)->toBe($userPrincipalId)
+        ->and($meter->evaluated[0][1]->installationPaid)->toBeTrue();
 });
 
-test('metering falls back to caller preference when an inferred agent has no usable provider', function (): void {
+test('omitted session agent keeps caller preference when linked agent has no configuration', function (): void {
     $fx = buildFlowFixtures();
     $userId = bootAuth($fx['auth'], 'metered-inferred-fallback@example.com', 'Password1!');
     $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;

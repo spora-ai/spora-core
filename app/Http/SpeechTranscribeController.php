@@ -74,7 +74,7 @@ final class SpeechTranscribeController
                         property: 'agent_id',
                         type: 'integer',
                         nullable: true,
-                        description: 'Optional agent id (must be visible to the caller). Omitted ids may use an authorized agent linked to the readable media when speech metering is enabled; zero keeps caller-scoped settings.',
+                        description: 'Optional agent id (must be visible to the caller). Omitted, null and zero use the caller-scoped provider settings.',
                     ),
                 ],
             ),
@@ -92,7 +92,7 @@ final class SpeechTranscribeController
                 ),
             ),
             new OA\Response(response: 422, description: 'INVALID_AUDIO or validation error'),
-            new OA\Response(response: 429, description: 'USAGE_LIMIT_EXCEEDED'),
+            new OA\Response(response: 429, description: 'USAGE_LIMIT_EXCEEDED. A limit can be reached at admission or settlement. Do not retry automatically.'),
             new OA\Response(response: 500, description: 'SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically.'),
             new OA\Response(response: 404, description: 'MEDIA_NOT_FOUND'),
             new OA\Response(response: 502, description: 'SPEECH_PROVIDER_FAILED'),
@@ -161,9 +161,8 @@ final class SpeechTranscribeController
      * "doesn't exist" from "not yours".
      *
      * Composers that don't know the agent (e.g. a global "New Chat"
-     * picker) omit the field. Omission is distinct from explicit zero for
-     * metered asset-linked agent inference; legacy callers still resolve
-     * both forms through the original caller-scoped cascade.
+     * picker) omit the field. Omission, null and zero all use the caller's
+     * user, group and global provider preferences.
      *
      * @param array{media_id: string, agent_id?: int} $payload
      *
@@ -171,14 +170,11 @@ final class SpeechTranscribeController
      */
     private function resolveAgentId(array $payload, int $userId): ?int
     {
-        if (!isset($payload['agent_id'])) {
+        if (!isset($payload['agent_id']) || $payload['agent_id'] <= 0) {
             return null;
         }
 
         $agentId = $payload['agent_id'];
-        if ($agentId === 0) {
-            return 0;
-        }
         $agent = $this->agentService->getAgent($agentId, $userId);
         if ($agent === null) {
             throw SpeechTranscribeException::validation(

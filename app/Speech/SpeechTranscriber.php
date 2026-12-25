@@ -12,7 +12,6 @@ use Spora\Metering\NullUsageMeter;
 use Spora\Metering\SpeechSubject;
 use Spora\Metering\UsageMeterInterface;
 use Spora\Models\Agent;
-use Spora\Models\MediaAsset;
 use Spora\Models\Principal;
 use Spora\Services\AgentServiceInterface;
 use Spora\Services\MediaArchive\MediaArchiveService;
@@ -171,6 +170,7 @@ final class SpeechTranscriber
      * @return array{
      *     agent_id: int,
      *     agent_principal_id: ?int,
+     *     configured_principal_id: ?int,
      *     provider: SpeechToTextProviderInterface,
      *     asset: array{status: 'data_url'|'local', bytes: string, mime: string},
      *     context: MeteringContext,
@@ -186,11 +186,9 @@ final class SpeechTranscriber
         ?string $language,
         ?SpeechAuthorizationSnapshot $authorization,
     ): array {
-        // Establish that a session caller may read the asset before its
-        // linked agent is allowed to influence provider selection.
+        // Establish that the caller may read the asset before resolving its provider.
         $asset = $this->loadAsset($mediaId, $ownerUserId);
-        $inferredAgent = $requestedAgentId === null && $ownerUserId !== null;
-        $agentId = $requestedAgentId ?? $this->authorizedAssetAgentId($mediaId, $userId);
+        $agentId = $requestedAgentId ?? 0;
         $agentId = max(0, $agentId);
         $agentPrincipalId = $this->agentPrincipalId($agentId, $ownerUserId, $userId);
         if ($agentId > 0 && $agentPrincipalId === null) {
@@ -198,20 +196,20 @@ final class SpeechTranscriber
         }
 
         $provider = $this->registry->configuredProvider($userId, $agentId);
-        if ($provider === null && $inferredAgent && $agentId > 0) {
-            // An asset link selects agent preferences only when usable. Keep
-            // the former caller-scoped fallback for an unconfigured agent.
-            $agentId = 0;
-            $agentPrincipalId = null;
-            $provider = $this->registry->configuredProvider($userId, 0);
-        }
         if ($provider === null) {
             throw SpeechTranscribeException::providerUnavailable(
                 'No speech-to-text provider is configured. Add an API key in Settings → Tools for OpenAI-compatible STT (Mistral, OpenAI Whisper, Groq, etc.) or install spora-plugin-muse.',
             );
         }
-        $this->assertAgentPrincipalStable($agentId, $ownerUserId, $userId, $agentPrincipalId, $authorization);
         $configuredPrincipalId = $this->registry->effectiveConfigurationPrincipalId();
+        $this->assertAgentPrincipalStable(
+            $agentId,
+            $ownerUserId,
+            $userId,
+            $agentPrincipalId,
+            $authorization,
+            $configuredPrincipalId,
+        );
         if ($agentId > 0 && $configuredPrincipalId !== null && $configuredPrincipalId !== $agentPrincipalId) {
             throw SpeechTranscribeException::providerUnavailable('Speech provider ownership changed while resolving its configuration.');
         }
@@ -232,6 +230,7 @@ final class SpeechTranscriber
         return [
             'agent_id' => $agentId,
             'agent_principal_id' => $agentPrincipalId,
+            'configured_principal_id' => $configuredPrincipalId,
             'provider' => $provider,
             'asset' => $asset,
             'context' => $context,
@@ -244,6 +243,7 @@ final class SpeechTranscriber
      * @param array{
      *     agent_id: int,
      *     agent_principal_id: ?int,
+     *     configured_principal_id: ?int,
      *     provider: SpeechToTextProviderInterface,
      *     asset: array{status: 'data_url'|'local', bytes: string, mime: string},
      *     context: MeteringContext,
@@ -265,6 +265,7 @@ final class SpeechTranscriber
      * @param array{
      *     agent_id: int,
      *     agent_principal_id: ?int,
+     *     configured_principal_id: ?int,
      *     provider: SpeechToTextProviderInterface,
      *     asset: array{status: 'data_url'|'local', bytes: string, mime: string},
      *     context: MeteringContext,
@@ -314,18 +315,25 @@ final class SpeechTranscriber
         int $userId,
         ?int $expectedPrincipalId,
         ?SpeechAuthorizationSnapshot $authorization = null,
+        ?int $configuredPrincipalId = null,
     ): void {
         $currentPrincipalId = $this->agentPrincipalId($agentId, $ownerUserId, $userId);
         $authorizationChanged = $authorization !== null
             && ($authorization->agentId !== $agentId
                 || $currentPrincipalId !== $authorization->principalId
                 || $this->principalResolver?->ownerUserId($currentPrincipalId) !== $authorization->ownerUserId);
-        if ($authorizationChanged || ($agentId > 0 && $currentPrincipalId !== $expectedPrincipalId)) {
+        $configurationNoLongerVisible = $agentId === 0
+            && $configuredPrincipalId !== null
+            && ($this->principalService === null
+                || !in_array($configuredPrincipalId, $this->principalService->principalIdsForUser($userId), true));
+        if ($authorizationChanged
+            || $configurationNoLongerVisible
+            || ($agentId > 0 && $currentPrincipalId !== $expectedPrincipalId)) {
             throw SpeechTranscribeException::providerUnavailable('Agent authorization changed during speech transcription.');
         }
     }
 
-    /** @param array{agent_id: int, agent_principal_id: ?int, context: MeteringContext} $call */
+    /** @param array{agent_id: int, agent_principal_id: ?int, configured_principal_id: ?int, context: MeteringContext} $call */
     private function assertAgentStableOrCancelReservation(
         array $call,
         ?int $ownerUserId,
@@ -333,7 +341,14 @@ final class SpeechTranscriber
         ?SpeechAuthorizationSnapshot $authorization,
     ): void {
         try {
-            $this->assertAgentPrincipalStable($call['agent_id'], $ownerUserId, $userId, $call['agent_principal_id'], $authorization);
+            $this->assertAgentPrincipalStable(
+                $call['agent_id'],
+                $ownerUserId,
+                $userId,
+                $call['agent_principal_id'],
+                $authorization,
+                $call['configured_principal_id'],
+            );
         } catch (SpeechTranscribeException $e) {
             $this->metering->cancelReservation($call['context']);
             throw $e;
@@ -354,19 +369,6 @@ final class SpeechTranscriber
             $userId > 0 ? $userId : null,
             false,
         );
-    }
-
-    private function authorizedAssetAgentId(string $mediaId, int $userId): int
-    {
-        if ($this->agentService === null) {
-            return 0;
-        }
-        $agentId = MediaAsset::query()->whereKey($mediaId)->value('agent_id');
-        if (!is_numeric($agentId) || (int) $agentId <= 0) {
-            return 0;
-        }
-
-        return $this->agentService->getAgent((int) $agentId, $userId) === null ? 0 : (int) $agentId;
     }
 
     private function agentPrincipalId(int $agentId, ?int $ownerUserId, int $userId): ?int
