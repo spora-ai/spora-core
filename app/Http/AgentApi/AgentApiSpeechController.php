@@ -266,15 +266,11 @@ final class AgentApiSpeechController
 
         $message = $this->message($result, $prepared['extra']);
 
-        if ($message === null) {
-            // Nothing to say, and a chat with an empty prompt is a chat
-            // the agent cannot answer. Refused before anything is queued.
-            return $this->unprocessable('VALIDATION_ERROR', 'Transcription returned no text, so nothing was sent.');
-        }
-
-        return $prepared['chatId'] !== null
-            ? $this->continueChat($context, $prepared, $message, $result)
-            : $this->startChat($context, $prepared, $message, $result);
+        return match (true) {
+            $message === null => $this->unprocessable('VALIDATION_ERROR', 'Transcription returned no text, so nothing was sent.'),
+            $prepared['chatId'] !== null => $this->continueChat($context, $prepared, $message, $result),
+            default => $this->startChat($context, $prepared, $message, $result),
+        };
     }
 
     private function continuationRefusal(ApiKeyContext $context, ?int $chatId): ?JsonResponse
@@ -289,11 +285,9 @@ final class AgentApiSpeechController
         }
 
         $policy = new TaskLifecyclePolicy();
-        if ($policy->canContinueFrom((string) $task->status)) {
-            return null;
-        }
-
-        return $this->error('INVALID_STATE', $policy->incomingSourceErrorMessage(), Response::HTTP_CONFLICT);
+        return $policy->canContinueFrom((string) $task->status)
+            ? null
+            : $this->error('INVALID_STATE', $policy->incomingSourceErrorMessage(), Response::HTTP_CONFLICT);
     }
 
     /**

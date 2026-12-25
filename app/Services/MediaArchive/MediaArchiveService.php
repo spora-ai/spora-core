@@ -454,10 +454,11 @@ final class MediaArchiveService
      */
     public function writeTranscript(string $mediaId, TranscriptionResult $result, bool $requirePayload = false): bool
     {
-        $updates = ['transcript' => $result->text];
-        if ($result->language !== null) {
-            $updates['transcript_language'] = $result->language;
-        }
+        $updates = array_filter(
+            ['transcript_language' => $result->language],
+            static fn(?string $language): bool => $language !== null,
+        );
+        $updates['transcript'] = $result->text;
 
         if (!$requirePayload) {
             return Capsule::connection()->transaction(static function () use ($mediaId, $updates): bool {
