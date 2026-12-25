@@ -3,9 +3,21 @@
 declare(strict_types=1);
 
 use DI\Container;
+use Illuminate\Database\Capsule\Manager as Capsule;
 use Spora\Core\ContainerDefinitions;
 use Spora\Core\Kernel;
 use Spora\Core\Paths;
+use Spora\Http\SpeechTranscribeController;
+use Spora\Metering\NullUsageMeter;
+use Spora\Metering\UsageMeterInterface;
+use Spora\Services\MediaArchive\MediaArchiveService;
+use Spora\Services\MediaArchive\MediaIngestRequest;
+use Spora\Services\MediaArchive\MediaType;
+use Spora\Services\SpeechProviderConfigPersistence;
+use Spora\Services\ToolConfigService;
+use Spora\Speech\OpenAiCompatibleTranscriber;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\MockResponse;
 
 /**
  * Every DI factory in this file calls `$c->get(...)`, which PHP-DI declares
@@ -140,7 +152,53 @@ test('the real container injects the configured meter and duration extractor int
             (new ReflectionProperty($transcriber, 'metering'))->getValue($transcriber),
             'meter',
         ))->getValue((new ReflectionProperty($transcriber, 'metering'))->getValue($transcriber)))
-            ->toBeInstanceOf(Spora\Metering\NullUsageMeter::class);
+            ->toBeInstanceOf(NullUsageMeter::class);
+});
+
+test('a fresh Core installation transcribes and stores speech without Usage tables or a Usage plugin', function (): void {
+    $container = containerResolutionContainer();
+    $userId = bootAuth(bootAuthLayer(), 'core-speech-without-usage@example.test');
+    $http = new MockHttpClient(new MockResponse('{"text":"Eine Aufnahme","language":"de","duration":1.25}'));
+    $container->set(OpenAiCompatibleTranscriber::class, new OpenAiCompatibleTranscriber(
+        $http,
+        $container->get(ToolConfigService::class),
+    ));
+
+    try {
+        $settings = $container->get(SpeechProviderConfigPersistence::class)->encodeSettingsString(
+            OpenAiCompatibleTranscriber::class,
+            ['api_key' => 'core-test-key', 'base_url' => 'https://stt.example.test/v1', 'model' => 'test-speech'],
+        );
+        Capsule::table('speech_provider_configurations')->insert([
+            'provider_class' => OpenAiCompatibleTranscriber::class,
+            'display_name' => 'Core speech fixture',
+            'is_global' => true,
+            'is_default' => true,
+            'settings' => $settings,
+        ]);
+        $asset = $container->get(MediaArchiveService::class)->ingest(new MediaIngestRequest(
+            bytes: "\x1A\x45\xDF\xA3\x02\x00\x00\x00\x00\x00\x00\x1F",
+            mime: 'audio/webm',
+            filename: 'recording.webm',
+            mediaType: MediaType::Audio,
+            userId: $userId,
+        ));
+        // The abbreviated WebM fixture has a container header but no track metadata.
+        Capsule::table('media_assets')->where('id', $asset->id)->update(['mime_type' => 'audio/webm']);
+        $response = $container->get(SpeechTranscribeController::class)->transcribe(
+            jsonRequest('POST', '/api/v1/speech/transcribe', ['media_id' => $asset->id, 'agent_id' => 0]),
+        );
+
+        expect($container->get(UsageMeterInterface::class))->toBeInstanceOf(NullUsageMeter::class)
+            ->and(Capsule::schema()->hasTable('usage_ledger'))->toBeFalse()
+            ->and(Capsule::schema()->hasTable('usage_reservations'))->toBeFalse()
+            ->and($response->getStatusCode())->toBe(200, (string) $response->getContent())
+            ->and(json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR)['data']['text'])->toBe('Eine Aufnahme')
+            ->and(Capsule::table('media_assets')->where('id', $asset->id)->value('transcript'))->toBe('Eine Aufnahme')
+            ->and($http->getRequestsCount())->toBe(1);
+    } finally {
+        clearSession();
+    }
 });
 
 test('the shared-settings resolver is bound to the plugin list, not autowired empty', function (): void {

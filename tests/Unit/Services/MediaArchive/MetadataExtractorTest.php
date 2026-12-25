@@ -120,12 +120,51 @@ describe('MetadataExtractor::extractAudioVideoMeta', function (): void {
         if (!is_resource($stubborn)) {
             $this->markTestSkipped('proc_open unavailable on this platform');
         }
+        $stubbornPid = proc_get_status($stubborn)['pid'];
         foreach ($stubbornPipes as $pipe) {
             fclose($pipe);
         }
         $start = microtime(true);
-        expect($wait($stubborn, $start + 0.05))->toBeNull()
-            ->and(microtime(true) - $start)->toBeLessThan(0.5);
+        try {
+            expect($wait($stubborn, $start + 0.05))->toBeNull()
+                ->and(microtime(true) - $start)->toBeLessThan(0.5);
+            if (function_exists('posix_kill')) {
+                expect(posix_kill($stubbornPid, 0))->toBeFalse();
+            }
+        } finally {
+            if (is_resource($stubborn)) {
+                $status = proc_get_status($stubborn);
+                if ($status['running']) {
+                    proc_terminate($stubborn, 9);
+                }
+                proc_close($stubborn);
+            }
+        }
+    });
+
+    it('falls back to packets after a signaled normal probe and reaps that child', function (): void {
+        $binDir = sys_get_temp_dir() . '/spora-fake-ffprobe-signal-' . bin2hex(random_bytes(4));
+        mkdir($binDir, 0755, true);
+        $bin = $binDir . '/ffprobe';
+        $pidFile = $binDir . '/pid';
+        file_put_contents($bin, "#!/bin/sh\nfor arg do\n  if [ \"\$arg\" = '-show_packets' ]; then\n    printf '0.000000,0.000000,0.020000\\n0.020000,0.020000,0.020000\\n'\n    exit 0\n  fi\ndone\necho \$\$ > " . escapeshellarg($pidFile) . "\nkill -TERM \$\$\n");
+        chmod($bin, 0755);
+        $previousPath = getenv('PATH');
+        putenv('PATH=' . $binDir . ':' . ($previousPath === false ? '' : $previousPath));
+
+        try {
+            $probe = new AudioVideoDurationProbe(new NullLogger(), true);
+            expect($probe->extract("audio bytes", true))->toBe(0.04);
+            $pid = (int) file_get_contents($pidFile);
+            if (function_exists('posix_kill')) {
+                expect(posix_kill($pid, 0))->toBeFalse();
+            }
+        } finally {
+            putenv('PATH=' . ($previousPath === false ? '' : $previousPath));
+            @unlink($bin);
+            @unlink($pidFile);
+            @rmdir($binDir);
+        }
     });
 
     it('uses the audio packet timeline when ffprobe has no finite format or stream duration', function (): void {

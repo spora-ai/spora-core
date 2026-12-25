@@ -60,4 +60,9 @@ final class SpeechTranscribeException extends RuntimeException
     {
         return new self(429, 'USAGE_LIMIT_EXCEEDED', $message);
     }
+
+    public static function settlementFailed(string $message): self
+    {
+        return new self(500, 'SPEECH_SETTLEMENT_FAILED', $message);
+    }
 }

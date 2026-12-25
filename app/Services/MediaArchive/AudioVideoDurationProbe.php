@@ -96,7 +96,12 @@ final class AudioVideoDurationProbe
         if ($handle !== null) {
             $stdout = $this->drainFfprobePipes($handle, $deadline);
             $exit = $this->waitForProcess($handle['proc'], $deadline);
-            $duration = $this->parser->probeDuration($stdout, $exit, strlen($bytes), $preferAudioDuration);
+            // A signaled process has no numeric exit code. Treat it as an
+            // unusable probe result so audio callers can still use the packet
+            // timeline fallback while the shared deadline remains.
+            if ($exit !== null) {
+                $duration = $this->parser->probeDuration($stdout, $exit, strlen($bytes), $preferAudioDuration);
+            }
         }
 
         return $duration;

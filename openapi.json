@@ -3216,7 +3216,7 @@
                                         "nullable": true
                                     },
                                     "agent_id": {
-                                        "description": "Optional agent id (must be owned by the caller). Accepted for backwards compatibility — the controller validates ownership but the speech cascade no longer threads agent_id into settings lookup, so per-agent STT overrides are out of scope.",
+                                        "description": "Optional agent id (must be visible to the caller). Omitted ids may use an authorized agent linked to the readable media when speech metering is enabled; zero keeps caller-scoped settings.",
                                         "type": "integer",
                                         "nullable": true
                                     }
@@ -3234,6 +3234,9 @@
                     },
                     "429": {
                         "description": "USAGE_LIMIT_EXCEEDED"
+                    },
+                    "500": {
+                        "description": "SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically."
                     },
                     "404": {
                         "description": "MEDIA_NOT_FOUND"
@@ -4264,6 +4267,9 @@
                     "429": {
                         "description": "USAGE_LIMIT_EXCEEDED"
                     },
+                    "500": {
+                        "description": "SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically."
+                    },
                     "502": {
                         "description": "SPEECH_PROVIDER_FAILED"
                     },
@@ -4341,7 +4347,7 @@
                 },
                 "responses": {
                     "202": {
-                        "description": "The transcript was queued as a message."
+                        "description": "The transcript was queued as a message. For a new chat with callback_url, callback_status is recorded or record_failed."
                     },
                     "404": {
                         "description": "No such chat or media on this agent."
@@ -4354,6 +4360,9 @@
                     },
                     "429": {
                         "description": "USAGE_LIMIT_EXCEEDED"
+                    },
+                    "500": {
+                        "description": "SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically."
                     },
                     "502": {
                         "description": "SPEECH_PROVIDER_FAILED"

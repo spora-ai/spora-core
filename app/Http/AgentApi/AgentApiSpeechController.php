@@ -6,6 +6,7 @@ namespace Spora\Http\AgentApi;
 
 use InvalidArgumentException;
 use OpenApi\Attributes as OA;
+use Spora\Agents\TaskLifecyclePolicy;
 use Spora\Http\EffortOpenApi;
 use Spora\Http\Exceptions\EffortValidationException;
 use Spora\Http\Exceptions\SpeechTranscribeException;
@@ -19,11 +20,13 @@ use Spora\Services\ApiKeys\ApiKeyContext;
 use Spora\Services\ApiKeys\ApiKeyMediaAccess;
 use Spora\Services\EffortService;
 use Spora\Services\SsrfGuard;
+use Spora\Speech\SpeechAuthorizationSnapshot;
 use Spora\Speech\SpeechTranscriber;
 use Spora\Speech\TranscriptionResult;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 /**
  * Voice input for the Agent API.
@@ -88,6 +91,7 @@ final class AgentApiSpeechController
             new OA\Response(response: 404, description: 'MEDIA_NOT_FOUND — no such asset on this agent.')  ,
             new OA\Response(response: 422, description: 'INVALID_AUDIO or validation error'),
             new OA\Response(response: 429, description: 'USAGE_LIMIT_EXCEEDED'),
+            new OA\Response(response: 500, description: 'SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically.'),
             new OA\Response(response: 502, description: 'SPEECH_PROVIDER_FAILED'),
             new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE'),
         ],
@@ -165,11 +169,31 @@ final class AgentApiSpeechController
             ),
         ),
         responses: [
-            new OA\Response(response: 202, description: 'The transcript was queued as a message.'),
+            new OA\Response(
+                response: 202,
+                description: 'The transcript was queued as a message. For a new chat with callback_url, callback_status is recorded or record_failed.',
+                content: new OA\JsonContent(
+                    properties: [
+                        new OA\Property(
+                            property: 'data',
+                            type: 'object',
+                            properties: [
+                                new OA\Property(
+                                    property: 'callback_status',
+                                    type: 'string',
+                                    nullable: true,
+                                    enum: ['recorded', 'record_failed'],
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+            ),
             new OA\Response(response: 404, description: 'No such chat or media on this agent.')  ,
             new OA\Response(response: 409, description: 'The chat is not in a state that can be continued.')  ,
             new OA\Response(response: 422, description: 'INVALID_AUDIO or validation error'),
             new OA\Response(response: 429, description: 'USAGE_LIMIT_EXCEEDED'),
+            new OA\Response(response: 500, description: 'SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically.'),
             new OA\Response(response: 502, description: 'SPEECH_PROVIDER_FAILED'),
             new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE'),
         ],
@@ -216,6 +240,13 @@ final class AgentApiSpeechController
      */
     private function send(ApiKeyContext $context, array $prepared): JsonResponse
     {
+        $continuationRefusal = $this->transcriber->supportsSpeechMetering()
+            ? $this->continuationRefusal($context, $prepared['chatId'])
+            : null;
+        if ($continuationRefusal !== null) {
+            return $continuationRefusal;
+        }
+
         $result = $this->transcribeMedia(
             $context,
             $prepared['mediaId'],
@@ -237,6 +268,25 @@ final class AgentApiSpeechController
         return $prepared['chatId'] !== null
             ? $this->continueChat($context, $prepared, $message, $result)
             : $this->startChat($context, $prepared, $message, $result);
+    }
+
+    private function continuationRefusal(ApiKeyContext $context, ?int $chatId): ?JsonResponse
+    {
+        if ($chatId === null) {
+            return null;
+        }
+        try {
+            $task = $this->scope->requireTask($context, $chatId);
+        } catch (InvalidArgumentException) {
+            return $this->notFound('NOT_FOUND', ApiKeyChatAccess::ERR_NOT_FOUND);
+        }
+
+        $policy = new TaskLifecyclePolicy();
+        if ($policy->canContinueFrom((string) $task->status)) {
+            return null;
+        }
+
+        return $this->error('INVALID_STATE', $policy->incomingSourceErrorMessage(), Response::HTTP_CONFLICT);
     }
 
     /**
@@ -361,6 +411,11 @@ final class AgentApiSpeechController
                 $context->requireAgentId(),
                 $context->requireOwnerUserId(),
                 $language,
+                new SpeechAuthorizationSnapshot(
+                    $context->requireAgentId(),
+                    (int) $context->requireAgent()->principal_id,
+                    $context->requireOwnerUserId(),
+                ),
             );
         } catch (SpeechTranscribeException $e) {
             return $this->error($e->errorCode, $e->getMessage(), $e->statusCode);
@@ -397,19 +452,32 @@ final class AgentApiSpeechController
         // Recorded after the chat exists: a failed insert leaves a queued
         // chat with no callback rather than rolling back work the agent
         // has already been handed.
-        $this->callbacks->record(
-            $context->key,
-            $context->requireAgentId(),
-            $task,
-            $prepared['callbackUrl'],
-        );
+        $callbackStatus = null;
+        if ($prepared['callbackUrl'] !== null) {
+            try {
+                $this->callbacks->record(
+                    $context->key,
+                    $context->requireAgentId(),
+                    $task,
+                    $prepared['callbackUrl'],
+                );
+                $callbackStatus = 'recorded';
+            } catch (Throwable $e) {
+                if (!$this->transcriber->supportsSpeechMetering()) {
+                    throw $e;
+                }
+                $callbackStatus = 'record_failed';
+            }
+        }
+        $data = [
+            'chat' => $this->projection->status($task),
+            'transcription' => $this->transcriptionPayload($prepared['mediaId'], $result),
+        ];
+        if ($callbackStatus !== null) {
+            $data['callback_status'] = $callbackStatus;
+        }
 
-        return new JsonResponse([
-            'data' => [
-                'chat' => $this->projection->status($task),
-                'transcription' => $this->transcriptionPayload($prepared['mediaId'], $result),
-            ],
-        ], Response::HTTP_ACCEPTED);
+        return new JsonResponse(['data' => $data], Response::HTTP_ACCEPTED);
     }
 
     /**

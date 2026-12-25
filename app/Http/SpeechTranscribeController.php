@@ -74,7 +74,7 @@ final class SpeechTranscribeController
                         property: 'agent_id',
                         type: 'integer',
                         nullable: true,
-                        description: 'Optional agent id (must be owned by the caller). Accepted for backwards compatibility — the controller validates ownership but the speech cascade no longer threads agent_id into settings lookup, so per-agent STT overrides are out of scope.',
+                        description: 'Optional agent id (must be visible to the caller). Omitted ids may use an authorized agent linked to the readable media when speech metering is enabled; zero keeps caller-scoped settings.',
                     ),
                 ],
             ),
@@ -93,6 +93,7 @@ final class SpeechTranscribeController
             ),
             new OA\Response(response: 422, description: 'INVALID_AUDIO or validation error'),
             new OA\Response(response: 429, description: 'USAGE_LIMIT_EXCEEDED'),
+            new OA\Response(response: 500, description: 'SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically.'),
             new OA\Response(response: 404, description: 'MEDIA_NOT_FOUND'),
             new OA\Response(response: 502, description: 'SPEECH_PROVIDER_FAILED'),
             new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE'),
@@ -107,7 +108,7 @@ final class SpeechTranscribeController
 
             $result = $this->transcriber->transcribeOwned(
                 $payload['media_id'],
-                $agentId ?? 0,
+                $agentId,
                 $userId,
                 $payload['language'] ?? null,
             );
@@ -160,8 +161,9 @@ final class SpeechTranscribeController
      * "doesn't exist" from "not yours".
      *
      * Composers that don't know the agent (e.g. a global "New Chat"
-     * picker) omit the field and the cascade falls through to user /
-     * group / global as before. Passing `0` is treated as "no agent".
+     * picker) omit the field. Omission is distinct from explicit zero for
+     * metered asset-linked agent inference; legacy callers still resolve
+     * both forms through the original caller-scoped cascade.
      *
      * @param array{media_id: string, agent_id?: int} $payload
      *
@@ -169,11 +171,14 @@ final class SpeechTranscribeController
      */
     private function resolveAgentId(array $payload, int $userId): ?int
     {
-        if (!isset($payload['agent_id']) || $payload['agent_id'] <= 0) {
+        if (!isset($payload['agent_id'])) {
             return null;
         }
 
         $agentId = $payload['agent_id'];
+        if ($agentId === 0) {
+            return 0;
+        }
         $agent = $this->agentService->getAgent($agentId, $userId);
         if ($agent === null) {
             throw SpeechTranscribeException::validation(

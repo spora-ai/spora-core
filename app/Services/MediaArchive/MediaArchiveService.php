@@ -320,38 +320,45 @@ final class MediaArchiveService
      */
     public function delete(string $id): void
     {
-        $asset = MediaAsset::query()->find($id);
-        if ($asset === null) {
-            return;
-        }
-        // Derivatives first — deleting the parent would cascade the join rows
-        // away and orphan the derivative assets. See
-        // {@see MediaDerivativeService::deleteWithDerivatives()}.
-        $derivativesFreed = $this->derivatives->deleteWithDerivatives($asset);
+        $freed = Capsule::connection()->transaction(function () use ($id): bool {
+            MediaAssetRowLock::acquire($id);
+            $asset = MediaAsset::query()->whereKey($id)->lockForUpdate()->first();
+            if ($asset === null) {
+                return true;
+            }
+            // Derivatives first — deleting the parent would cascade the join rows
+            // away and orphan the derivative assets. See
+            // {@see MediaDerivativeService::deleteWithDerivatives()}.
+            $derivativesFreed = $this->derivatives->deleteWithDerivatives($asset);
 
-        // The parent's own bytes go last, after the derivatives are gone: a
-        // failure on either side keeps the whole asset, so a parent whose
-        // own bytes were freed while a derivative's survived is never a row
-        // pointing at a file that is no longer there.
-        $parentFreed = false;
-        if ($derivativesFreed) {
-            // A `local` row's file sits on disk with no other row pointing
-            // at it once the row goes, so it has to go with the row —
-            // otherwise the archive keeps the bytes of an asset the
-            // operator deleted, for ever. `remove()` is a no-op for a
-            // `data_url` row (the bytes live in the column the row delete
-            // drops) and for an `external` one (no Spora-side file at all).
-            $parentFreed = $this->payloads->remove($asset);
-        }
+            // The parent's own bytes go last, after the derivatives are gone: a
+            // failure on either side keeps the whole asset, so a parent whose
+            // own bytes were freed while a derivative's survived is never a row
+            // pointing at a file that is no longer there.
+            $parentFreed = false;
+            if ($derivativesFreed) {
+                // A `local` row's file sits on disk with no other row pointing
+                // at it once the row goes, so it has to go with the row —
+                // otherwise the archive keeps the bytes of an asset the
+                // operator deleted, for ever. `remove()` is a no-op for a
+                // `data_url` row (the bytes live in the column the row delete
+                // drops) and for an `external` one (no Spora-side file at all).
+                $parentFreed = $this->payloads->remove($asset);
+            }
 
-        if (!$derivativesFreed || !$parentFreed) {
+            if (!$derivativesFreed || !$parentFreed) {
+                return false;
+            }
+
+            $asset->delete();
+            return true;
+        });
+        if (!$freed) {
             throw new MediaArchiveException(sprintf(
                 'MediaArchiveService: the bytes of asset %s could not be removed; the row was kept so the delete can be retried.',
                 $id,
             ));
         }
-
-        $asset->delete();
     }
 
     /**
@@ -441,18 +448,43 @@ final class MediaArchiveService
      * `language` column is written only when the result carries a
      * detected language; null leaves the column unchanged so an
      * auto-detect failure doesn't wipe a previously known language.
+     *
+     * When `requirePayload` is true, a local asset must still have its
+     * payload under the row lock before the transcript can be persisted.
      */
-    public function writeTranscript(string $mediaId, TranscriptionResult $result): bool
+    public function writeTranscript(string $mediaId, TranscriptionResult $result, bool $requirePayload = false): bool
     {
         $updates = ['transcript' => $result->text];
         if ($result->language !== null) {
             $updates['transcript_language'] = $result->language;
         }
 
-        return Capsule::connection()->transaction(static function () use ($mediaId, $updates): bool {
-            $asset = Capsule::table('media_assets')->where('id', $mediaId)->lockForUpdate()->first(['id']);
+        if (!$requirePayload) {
+            return Capsule::connection()->transaction(static function () use ($mediaId, $updates): bool {
+                $asset = Capsule::table('media_assets')->where('id', $mediaId)->lockForUpdate()->first(['id']);
+                if ($asset === null) {
+                    return false;
+                }
+                Capsule::table('media_assets')->where('id', $mediaId)->update($updates);
+
+                return true;
+            });
+        }
+
+        return Capsule::connection()->transaction(function () use ($mediaId, $updates): bool {
+            MediaAssetRowLock::acquire($mediaId);
+            $asset = MediaAsset::query()
+                ->whereKey($mediaId)
+                ->lockForUpdate()
+                ->first(['id', 'storage_mode', 'asset_token', 'mime_type', 'filename']);
             if ($asset === null) {
                 return false;
+            }
+            if ($asset->storage_mode === 'local') {
+                $path = $this->payloads->pathFor($asset);
+                if ($path === null || !is_file($path)) {
+                    return false;
+                }
             }
             Capsule::table('media_assets')->where('id', $mediaId)->update($updates);
 

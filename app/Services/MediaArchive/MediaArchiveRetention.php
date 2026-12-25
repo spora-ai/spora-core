@@ -160,42 +160,48 @@ final class MediaArchiveRetention
 
         $deleted = 0;
         foreach ($ids as $id) {
-            $asset = MediaAsset::query()->find($id);
-            if ($asset === null) {
-                // Already gone — a concurrent purge, or an id whose
-                // derivative cascade took it in an earlier iteration.
-                continue;
-            }
-            // The cascade runs first: it unlinks the payloads of the
-            // asset's *derivatives*, and it never touches the asset itself,
-            // so the swept row's own bytes need their own unlink below.
-            //
-            // The order also makes the walk order-independent.
-            // `findExcessTempIds()` orders by `created_at`, which
-            // `$table->timestamps()` resolves at second precision — a parent
-            // and the derivative minted alongside it tie, and which one the
-            // engine hands back first is not specified. If the derivative is
-            // walked first, its row is gone before the parent's cascade
-            // runs, so the cascade finds no row to unlink and its bytes
-            // survive the sweep for good.
-            //
-            // A row whose bytes survived the unlink keeps its row: the
-            // bytes are on disk, and a row deleted anyway would leave them
-            // with nothing pointing at them and no way to retry. The sweep
-            // is opportunistic, so it moves on rather than failing the
-            // upload that triggered it.
-            //
-            // The cascade's own bytes go first for the same reason: a swept
-            // row that keeps its row because a derivative's bytes survived
-            // keeps its own bytes too, so the row never points at a file
-            // that is gone.
-            if (!MediaDerivativeService::deleteRowsWithPayloads($asset, $payloads)) {
-                continue;
-            }
-            if (!$payloads->remove($asset)) {
-                continue;
-            }
-            $deleted += (int) $asset->delete();
+            $wasDeleted = Capsule::connection()->transaction(static function () use ($id, $payloads): bool {
+                // SQLite ignores FOR UPDATE, so start a write transaction
+                // before reading/unlinking. This serializes the payload
+                // lifetime with strict transcript writes in WAL mode too.
+                MediaAssetRowLock::acquire((string) $id);
+                $asset = MediaAsset::query()->whereKey($id)->lockForUpdate()->first();
+                if ($asset === null) {
+                    return false;
+                }
+                // The cascade runs first: it unlinks the payloads of the
+                // asset's *derivatives*, and it never touches the asset itself,
+                // so the swept row's own bytes need their own unlink below.
+                //
+                // The order also makes the walk order-independent.
+                // `findExcessTempIds()` orders by `created_at`, which
+                // `$table->timestamps()` resolves at second precision — a parent
+                // and the derivative minted alongside it tie, and which one the
+                // engine hands back first is not specified. If the derivative is
+                // walked first, its row is gone before the parent's cascade
+                // runs, so the cascade finds no row to unlink and its bytes
+                // survive the sweep for good.
+                //
+                // A row whose bytes survived the unlink keeps its row: the
+                // bytes are on disk, and a row deleted anyway would leave them
+                // with nothing pointing at them and no way to retry. The sweep
+                // is opportunistic, so it moves on rather than failing the
+                // upload that triggered it.
+                //
+                // The cascade's own bytes go first for the same reason: a swept
+                // row that keeps its row because a derivative's bytes survived
+                // keeps its own bytes too, so the row never points at a file
+                // that is gone.
+                if (!MediaDerivativeService::deleteRowsWithPayloads($asset, $payloads)) {
+                    return false;
+                }
+                if (!$payloads->remove($asset)) {
+                    return false;
+                }
+                $asset->delete();
+                return true;
+            });
+            $deleted += (int) $wasDeleted;
         }
 
         return $deleted;

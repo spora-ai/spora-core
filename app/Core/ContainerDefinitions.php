@@ -655,6 +655,7 @@ final class ContainerDefinitions
                 $c->get(MetadataExtractor::class),
                 $c->get(PrincipalService::class),
                 $c->get(AgentServiceInterface::class),
+                $c->get(PrincipalResolver::class),
             ),
 
             MediaIngestDecoder::class => static fn(): MediaIngestDecoder => new MediaIngestDecoder(),

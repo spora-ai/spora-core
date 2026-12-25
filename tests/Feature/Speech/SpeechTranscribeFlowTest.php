@@ -123,6 +123,18 @@ final class FlowSpeechMeter implements UsageMeterInterface
     }
 }
 
+final class FlowLlmOnlyMeter implements UsageMeterInterface
+{
+    public function evaluate(MeteringContext $context, MeteringSubject $subject): ?UsageDecision
+    {
+        return null;
+    }
+
+    public function recordLlmUsage(MeteringContext $context, LlmUsage $usage): void {}
+
+    public function recordToolUsage(MeteringContext $context, ToolUsage $usage): void {}
+}
+
 function buildFlowAgentService(): AgentService
 {
     $pluginLoader = new \Spora\Plugins\PluginLoader([], null);
@@ -397,6 +409,44 @@ test('no-agent metering accepts a user-scoped provider configuration', function 
         ->and($meter->settled)->toHaveCount(1);
 });
 
+test('no meter and an LLM-only meter keep the caller-scoped speech path', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'legacy-meter-speech@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    configureFlowUserSpeechProvider($fx, $userPrincipalId);
+    $http = new MockHttpClient([
+        new MockResponse(json_encode(['text' => 'No meter'], JSON_THROW_ON_ERROR)),
+        new MockResponse(json_encode(['text' => 'LLM-only meter'], JSON_THROW_ON_ERROR)),
+    ]);
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $withoutMeter = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+    );
+    $llmOnly = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        new FlowLlmOnlyMeter(),
+    );
+
+    expect($withoutMeter->transcribe(jsonPost(['media_id' => $asset->id]))->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($llmOnly->transcribe(jsonPost(['media_id' => $asset->id]))->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($http->getRequestsCount())->toBe(2);
+});
+
 test('metered global transcription settles exact provider identity, user payer, and provider duration', function (): void {
     $fx = buildFlowFixtures();
     $userId = bootAuth($fx['auth'], 'metered-global@example.com', 'Password1!');
@@ -544,6 +594,71 @@ test('metering infers an authorized agent linked to the readable media when agen
         ->and($meter->evaluated[0][0]->principalId)->toBe($groupPrincipalId);
 });
 
+test('metering falls back to caller preference when an inferred agent has no usable provider', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-inferred-fallback@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    $group = (new GroupService($fx['principalService']))->createGroup($userId, 'Unconfigured inferred group');
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    $agent = $fx['agentService']->createAgent($userId, ['name' => 'No group STT agent'], $groupPrincipalId);
+    configureFlowUserSpeechProvider($fx, $userPrincipalId);
+    $http = new MockHttpClient([new MockResponse(json_encode(['text' => 'Caller preference'], JSON_THROW_ON_ERROR))]);
+    $meter = new FlowSpeechMeter();
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+    Capsule::table('media_assets')->where('id', $asset->id)->update(['agent_id' => $agent->id]);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($http->getRequestsCount())->toBe(1)
+        ->and($meter->evaluated[0][0]->agentId)->toBe(0)
+        ->and($meter->evaluated[0][0]->principalId)->toBe($userPrincipalId)
+        ->and($meter->evaluated[0][1]->installationPaid)->toBeFalse();
+});
+
+test('explicit agent_id zero does not infer a linked agent for metering', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-explicit-zero@example.com', 'Password1!');
+    $group = (new GroupService($fx['principalService']))->createGroup($userId, 'Explicit-zero group');
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    $agent = $fx['agentService']->createAgent($userId, ['name' => 'Linked explicit-zero agent'], $groupPrincipalId);
+    configureFlowGlobalSpeechProvider($fx);
+    $http = new MockHttpClient([new MockResponse(json_encode(['text' => 'Caller scoped'], JSON_THROW_ON_ERROR))]);
+    $meter = new FlowSpeechMeter();
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+    Capsule::table('media_assets')->where('id', $asset->id)->update(['agent_id' => $agent->id]);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id, 'agent_id' => 0]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($meter->evaluated[0][0]->agentId)->toBe(0)
+        ->and($meter->evaluated[0][0]->principalId)->toBe((int) $fx['principalService']->ensureUserPrincipal($userId)->id);
+});
+
 test('metered transcription cancels admission if agent ownership changes before provider dispatch', function (): void {
     $fx = buildFlowFixtures();
     $userId = bootAuth($fx['auth'], 'metered-agent-transfer@example.com', 'Password1!');
@@ -644,7 +759,8 @@ test('retired media during speech processing fails settlement and never returns 
 
     $response = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
 
-    expect($response->getStatusCode())->toBe(Response::HTTP_TOO_MANY_REQUESTS)
+    expect($response->getStatusCode())->toBe(Response::HTTP_INTERNAL_SERVER_ERROR)
+        ->and(json_decode((string) $response->getContent(), true)['error']['code'])->toBe('SPEECH_SETTLEMENT_FAILED')
         ->and($http->getRequestsCount())->toBe(1)
         ->and($meter->settled)->toHaveCount(1)
         ->and($meter->cancelled)->toBe(1);
