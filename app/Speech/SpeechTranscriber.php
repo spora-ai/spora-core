@@ -150,6 +150,12 @@ final class SpeechTranscriber
         $call = $this->prepareMeteredCall($mediaId, $ownerUserId, $requestedAgentId, $userId, $language, $authorization);
         $decision = $this->metering->evaluateSpeech($call['context'], $call['subject']);
         if ($decision?->isHard()) {
+            if (in_array($decision->scope, ['speech:admission', 'usage:unavailable'], true)) {
+                $this->metering->cancelReservation($call['context']);
+                throw SpeechTranscribeException::admissionUnavailable(
+                    'Speech usage admission is temporarily unavailable. Please try again shortly.',
+                );
+            }
             throw SpeechTranscribeException::usageLimit($decision->reason);
         }
 
@@ -346,9 +352,8 @@ final class SpeechTranscriber
 
     private function meteringContext(int $agentId, int $userId, ?int $resolvedPrincipalId): MeteringContext
     {
-        $principalId = $agentId > 0
-            ? ($resolvedPrincipalId ?? 0)
-            : $this->userPrincipalId($userId);
+        $principalId = $resolvedPrincipalId
+            ?? ($agentId > 0 ? 0 : $this->userPrincipalId($userId));
         return new MeteringContext(
             0,
             $agentId,

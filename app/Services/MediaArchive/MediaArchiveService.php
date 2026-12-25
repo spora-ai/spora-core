@@ -482,6 +482,9 @@ final class MediaArchiveService
             }
             if ($asset->storage_mode === 'local') {
                 $path = $this->payloads->pathFor($asset);
+                if ($path !== null) {
+                    clearstatcache(true, $path);
+                }
                 if ($path === null || !is_file($path)) {
                     return false;
                 }

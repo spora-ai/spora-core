@@ -96,7 +96,7 @@ final class SpeechTranscribeController
             new OA\Response(response: 500, description: 'SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically.'),
             new OA\Response(response: 404, description: 'MEDIA_NOT_FOUND'),
             new OA\Response(response: 502, description: 'SPEECH_PROVIDER_FAILED'),
-            new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE'),
+            new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. The provider was not called.'),
         ],
     )]
     public function transcribe(Request $request): JsonResponse

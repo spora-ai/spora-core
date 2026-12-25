@@ -34,7 +34,6 @@ test('strict transcript writes require local bytes while legacy writes keep thei
             ->and(MediaAsset::query()->find($assetId)->transcript)->toBe('spoken words');
 
         unlink($path);
-        clearstatcache(true, $path);
         expect($service->writeTranscript($assetId, new TranscriptionResult('should not persist', null, 1.0), requirePayload: true))->toBeFalse()
             ->and(MediaAsset::query()->find($assetId)->transcript)->toBe('spoken words');
 

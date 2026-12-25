@@ -93,7 +93,7 @@ final class AgentApiSpeechController
             new OA\Response(response: 429, description: 'USAGE_LIMIT_EXCEEDED'),
             new OA\Response(response: 500, description: 'SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically.'),
             new OA\Response(response: 502, description: 'SPEECH_PROVIDER_FAILED'),
-            new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE'),
+            new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. The provider was not called.'),
         ],
     )]
     public function transcribe(Request $request): JsonResponse
@@ -172,21 +172,28 @@ final class AgentApiSpeechController
             new OA\Response(
                 response: 202,
                 description: 'The transcript was queued as a message. For a new chat with callback_url, callback_status is recorded or record_failed.',
-                content: new OA\JsonContent(
-                    properties: [
-                        new OA\Property(
-                            property: 'data',
-                            type: 'object',
-                            properties: [
-                                new OA\Property(
-                                    property: 'callback_status',
-                                    type: 'string',
-                                    nullable: true,
-                                    enum: ['recorded', 'record_failed'],
-                                ),
-                            ],
-                        ),
-                    ],
+                content: new OA\MediaType(
+                    mediaType: 'application/json',
+                    schema: new OA\Schema(
+                        required: ['data'],
+                        properties: [
+                            new OA\Property(
+                                property: 'data',
+                                required: ['chat', 'transcription'],
+                                properties: [
+                                    new OA\Property(property: 'chat', type: 'object'),
+                                    new OA\Property(property: 'transcription', type: 'object'),
+                                    new OA\Property(
+                                        property: 'callback_status',
+                                        type: 'string',
+                                        enum: ['recorded', 'record_failed'],
+                                    ),
+                                ],
+                                type: 'object',
+                            ),
+                        ],
+                        type: 'object',
+                    ),
                 ),
             ),
             new OA\Response(response: 404, description: 'No such chat or media on this agent.')  ,
@@ -195,7 +202,7 @@ final class AgentApiSpeechController
             new OA\Response(response: 429, description: 'USAGE_LIMIT_EXCEEDED'),
             new OA\Response(response: 500, description: 'SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically.'),
             new OA\Response(response: 502, description: 'SPEECH_PROVIDER_FAILED'),
-            new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE'),
+            new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. The provider was not called.'),
         ],
     )]
     public function transcribeAndSend(Request $request): JsonResponse

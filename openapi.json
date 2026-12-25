@@ -3245,7 +3245,7 @@
                         "description": "SPEECH_PROVIDER_FAILED"
                     },
                     "503": {
-                        "description": "SPEECH_PROVIDER_UNAVAILABLE"
+                        "description": "SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. The provider was not called."
                     }
                 },
                 "security": [
@@ -4274,7 +4274,7 @@
                         "description": "SPEECH_PROVIDER_FAILED"
                     },
                     "503": {
-                        "description": "SPEECH_PROVIDER_UNAVAILABLE"
+                        "description": "SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. The provider was not called."
                     }
                 },
                 "security": [
@@ -4347,7 +4347,41 @@
                 },
                 "responses": {
                     "202": {
-                        "description": "The transcript was queued as a message. For a new chat with callback_url, callback_status is recorded or record_failed."
+                        "description": "The transcript was queued as a message. For a new chat with callback_url, callback_status is recorded or record_failed.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "required": [
+                                        "data"
+                                    ],
+                                    "properties": {
+                                        "data": {
+                                            "required": [
+                                                "chat",
+                                                "transcription"
+                                            ],
+                                            "properties": {
+                                                "chat": {
+                                                    "type": "object"
+                                                },
+                                                "transcription": {
+                                                    "type": "object"
+                                                },
+                                                "callback_status": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                        "recorded",
+                                                        "record_failed"
+                                                    ]
+                                                }
+                                            },
+                                            "type": "object"
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
                     },
                     "404": {
                         "description": "No such chat or media on this agent."
@@ -4368,7 +4402,7 @@
                         "description": "SPEECH_PROVIDER_FAILED"
                     },
                     "503": {
-                        "description": "SPEECH_PROVIDER_UNAVAILABLE"
+                        "description": "SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. The provider was not called."
                     }
                 },
                 "security": [

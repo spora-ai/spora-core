@@ -6,6 +6,8 @@ namespace Tests\Feature\AgentApi;
 
 use Closure;
 use Illuminate\Database\Capsule\Manager as Capsule;
+use Illuminate\Events\Dispatcher;
+use RuntimeException;
 use Spora\Drivers\AnthropicCompatibleDriver;
 use Spora\Drivers\ValueObjects\LLMResponse;
 use Spora\Http\AgentApi\AgentApiSpeechController;
@@ -17,6 +19,7 @@ use Spora\Metering\ToolUsage;
 use Spora\Metering\UsageDecision;
 use Spora\Metering\UsageMeterInterface;
 use Spora\Models\Agent;
+use Spora\Models\ApiCallback;
 use Spora\Models\GroupMembership;
 use Spora\Models\MediaAsset;
 use Spora\Models\Task;
@@ -931,6 +934,14 @@ describe('Agent API speech', function (): void {
         expect($callback->url)->toBe('https://198.51.100.10/hooks/spora');
     });
 
+    it('publishes the new chat callback status enum in OpenAPI', function (): void {
+        $spec = json_decode((string) json_encode((new RouteToOpenApi())->build()), true);
+        $response = $spec['paths']['/api/v1/agent-api/transcribe-and-send']['post']['responses']['202'];
+
+        expect($response['content']['application/json']['schema']['properties']['data']['properties']['callback_status']['enum'] ?? null)
+            ->toBe(['recorded', 'record_failed']);
+    });
+
     it('reports callback persistence failure after creating the chat without inviting a duplicate request', function (): void {
         $seed = AgentApiTestSupport::seedAgent('callback-write-failure');
         [, $key] = AgentApiTestSupport::mintKey($seed['agentId'], 'callback-write-failure');
@@ -938,17 +949,29 @@ describe('Agent API speech', function (): void {
         $container->set(UsageMeterInterface::class, new ApiSpeechMeter());
         registerDriver(StubSpeechProvider::class);
         $mediaId = ingestRecording($container, $seed);
-        Capsule::schema()->dropIfExists('api_callbacks');
+        $previousDispatcher = ApiCallback::getEventDispatcher();
+        ApiCallback::setEventDispatcher(new Dispatcher());
+        ApiCallback::creating(static function (): never {
+            throw new RuntimeException('Simulated callback persistence failure');
+        });
 
-        $response = AgentApiTestSupport::call(
-            $container,
-            AgentApiSpeechController::class,
-            'transcribeAndSend',
-            speechRequest('/api/v1/agent-api/transcribe-and-send', $key, [
-                'media_id' => $mediaId,
-                'callback_url' => 'https://198.51.100.10/hooks/spora',
-            ]),
-        );
+        try {
+            $response = AgentApiTestSupport::call(
+                $container,
+                AgentApiSpeechController::class,
+                'transcribeAndSend',
+                speechRequest('/api/v1/agent-api/transcribe-and-send', $key, [
+                    'media_id' => $mediaId,
+                    'callback_url' => 'https://198.51.100.10/hooks/spora',
+                ]),
+            );
+        } finally {
+            if ($previousDispatcher === null) {
+                ApiCallback::unsetEventDispatcher();
+            } else {
+                ApiCallback::setEventDispatcher($previousDispatcher);
+            }
+        }
 
         $data = AgentApiTestSupport::decode($response)['data'];
         expect($response->getStatusCode())->toBe(Response::HTTP_ACCEPTED)

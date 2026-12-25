@@ -409,6 +409,45 @@ test('no-agent metering accepts a user-scoped provider configuration', function 
         ->and($meter->settled)->toHaveCount(1);
 });
 
+test('no-agent metering attributes group-preference speech to the selected group principal', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-group-preference@example.com', 'Password1!');
+    $group = (new GroupService($fx['principalService']))->createGroup($userId, 'Caller group speech preference');
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    configureFlowUserSpeechProvider($fx, $groupPrincipalId);
+    $http = new MockHttpClient([
+        new MockResponse(json_encode(['text' => 'Omitted agent'], JSON_THROW_ON_ERROR)),
+        new MockResponse(json_encode(['text' => 'Explicit zero agent'], JSON_THROW_ON_ERROR)),
+    ]);
+    $meter = new FlowSpeechMeter();
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $omitted = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+    $zero = $controller->transcribe(jsonPost(['media_id' => $asset->id, 'agent_id' => 0]));
+
+    expect($omitted->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($zero->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($meter->evaluated)->toHaveCount(2)
+        ->and($meter->evaluated[0][0]->principalId)->toBe($groupPrincipalId)
+        ->and($meter->evaluated[1][0]->principalId)->toBe($groupPrincipalId)
+        ->and($meter->evaluated[0][1]->installationPaid)->toBeFalse()
+        ->and($meter->evaluated[1][1]->installationPaid)->toBeFalse()
+        ->and($meter->settled[0][0]->principalId)->toBe($groupPrincipalId)
+        ->and($meter->settled[1][0]->principalId)->toBe($groupPrincipalId);
+});
+
 test('no meter and an LLM-only meter keep the caller-scoped speech path', function (): void {
     $fx = buildFlowFixtures();
     $userId = bootAuth($fx['auth'], 'legacy-meter-speech@example.com', 'Password1!');
@@ -813,6 +852,57 @@ test('speech preflight denial happens before the provider and a provider failure
         ->and($meter->settled)->toBe([])
         ->and($meter->cancelled)->toBe(1)
         ->and(MediaAsset::query()->find($asset->id)?->transcript)->toBeNull();
+});
+
+test('speech admission meter outage cancels its hold and fails closed before provider dispatch', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-admission-outage@example.com', 'Password1!');
+    configureFlowGlobalSpeechProvider($fx);
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+    $meter = new FlowSpeechMeter(preflight: new UsageDecision('Usage check unavailable.', scope: 'usage:unavailable'));
+    $http = new MockHttpClient([new MockResponse('{}')]);
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and(json_decode((string) $response->getContent(), true)['error']['code'])->toBe('SPEECH_ADMISSION_UNAVAILABLE')
+        ->and($http->getRequestsCount())->toBe(0)
+        ->and($meter->evaluated)->toHaveCount(1)
+        ->and($meter->settled)->toBe([])
+        ->and($meter->cancelled)->toBe(1);
+
+    $throwingMeter = new FlowSpeechMeter(afterPreflight: static function (): void {
+        throw new RuntimeException('meter preflight failed');
+    });
+    $throwingController = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $throwingMeter,
+    );
+    $guardFailure = $throwingController->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($guardFailure->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and(json_decode((string) $guardFailure->getContent(), true)['error']['code'])->toBe('SPEECH_ADMISSION_UNAVAILABLE')
+        ->and($http->getRequestsCount())->toBe(0)
+        ->and($throwingMeter->settled)->toBe([])
+        ->and($throwingMeter->cancelled)->toBe(1);
 });
 
 test('speech settlement denial never persists a transcript', function (): void {
