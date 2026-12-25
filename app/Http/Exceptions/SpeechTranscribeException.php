@@ -55,4 +55,19 @@ final class SpeechTranscribeException extends RuntimeException
     {
         return new self(502, 'SPEECH_PROVIDER_FAILED', $message);
     }
+
+    public static function usageLimit(string $message): self
+    {
+        return new self(429, 'USAGE_LIMIT_EXCEEDED', $message);
+    }
+
+    public static function admissionUnavailable(string $message): self
+    {
+        return new self(503, 'SPEECH_ADMISSION_UNAVAILABLE', $message);
+    }
+
+    public static function settlementFailed(string $message): self
+    {
+        return new self(500, 'SPEECH_SETTLEMENT_FAILED', $message);
+    }
 }

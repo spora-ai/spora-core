@@ -6,8 +6,21 @@ namespace Spora\Speech;
 
 use Psr\Log\LoggerInterface;
 use Spora\Http\Exceptions\SpeechTranscribeException;
+use Spora\Metering\MeteringContext;
+use Spora\Metering\MeteringGuard;
+use Spora\Metering\NullUsageMeter;
+use Spora\Metering\SpeechSubject;
+use Spora\Metering\UsageMeterInterface;
+use Spora\Models\Agent;
+use Spora\Models\Principal;
+use Spora\Services\AgentServiceInterface;
 use Spora\Services\MediaArchive\MediaArchiveService;
 use Spora\Services\MediaArchive\MediaAssetReader;
+use Spora\Services\MediaArchive\MetadataExtractor;
+use Spora\Services\PrincipalResolver;
+use Spora\Services\PrincipalService;
+use Spora\Speech\Exceptions\TranscriptAssetUnavailableException;
+use Throwable;
 
 /**
  * The one place a recording becomes text.
@@ -34,12 +47,26 @@ use Spora\Services\MediaArchive\MediaAssetReader;
  */
 final class SpeechTranscriber
 {
+    private readonly MeteringGuard $metering;
+
     public function __construct(
         private readonly SpeechToTextRegistry $registry,
         private readonly MediaAssetReader $mediaReader,
         private readonly MediaArchiveService $mediaArchive,
         private readonly ?LoggerInterface $logger = null,
-    ) {}
+        ?UsageMeterInterface $usageMeter = null,
+        private readonly ?MetadataExtractor $metadataExtractor = null,
+        private readonly ?PrincipalService $principalService = null,
+        private readonly ?AgentServiceInterface $agentService = null,
+        private readonly ?PrincipalResolver $principalResolver = null,
+    ) {
+        $this->metering = new MeteringGuard($usageMeter ?? new NullUsageMeter(), $logger);
+    }
+
+    public function supportsSpeechMetering(): bool
+    {
+        return $this->metering->supportsSpeech();
+    }
 
     /**
      * Transcribe an asset the caller owns.
@@ -48,7 +75,7 @@ final class SpeechTranscriber
      */
     public function transcribeOwned(
         string $mediaId,
-        int $agentId,
+        ?int $agentId,
         int $userId,
         ?string $language = null,
     ): TranscriptionResult {
@@ -69,11 +96,12 @@ final class SpeechTranscriber
      */
     public function transcribeReachable(
         string $mediaId,
-        int $agentId,
+        ?int $agentId,
         int $userId,
         ?string $language = null,
+        ?SpeechAuthorizationSnapshot $authorization = null,
     ): TranscriptionResult {
-        return $this->run($mediaId, null, $agentId, $userId, $language);
+        return $this->run($mediaId, null, $agentId, $userId, $language, $authorization);
     }
 
     /**
@@ -90,19 +118,281 @@ final class SpeechTranscriber
     private function run(
         string $mediaId,
         ?int $ownerUserId,
-        int $agentId,
+        ?int $agentId,
         int $userId,
         ?string $language,
+        ?SpeechAuthorizationSnapshot $authorization = null,
     ): TranscriptionResult {
+        return $this->metering->supportsSpeech()
+            ? $this->runMetered($mediaId, $ownerUserId, $agentId, $userId, $language, $authorization)
+            : $this->runLegacy($mediaId, $ownerUserId, $agentId ?? 0, $userId, $language);
+    }
+
+    private function runLegacy(string $mediaId, ?int $ownerUserId, int $agentId, int $userId, ?string $language): TranscriptionResult
+    {
         $provider = $this->requireConfiguredProvider($userId, $agentId);
         $asset = $this->loadAsset($mediaId, $ownerUserId);
         $result = $this->callProvider($provider, $asset, $language, $userId);
-
-        // Cached on the row so a re-render of the asset reuses the
-        // transcript instead of paying the provider again.
         $this->mediaArchive->writeTranscript($mediaId, $result);
 
         return $result;
+    }
+
+    private function runMetered(
+        string $mediaId,
+        ?int $ownerUserId,
+        ?int $requestedAgentId,
+        int $userId,
+        ?string $language,
+        ?SpeechAuthorizationSnapshot $authorization,
+    ): TranscriptionResult {
+        $call = $this->prepareMeteredCall($mediaId, $ownerUserId, $requestedAgentId, $userId, $language, $authorization);
+        $decision = $this->metering->evaluateSpeech($call['context'], $call['subject']);
+        if ($decision?->isHard()) {
+            if (in_array($decision->scope, ['speech:admission', 'usage:unavailable'], true)) {
+                $this->metering->cancelReservation($call['context']);
+                throw SpeechTranscribeException::admissionUnavailable(
+                    'Speech usage admission is temporarily unavailable. Please try again shortly.',
+                );
+            }
+            throw SpeechTranscribeException::usageLimit($decision->reason);
+        }
+
+        $this->assertAgentStableOrCancelReservation($call, $ownerUserId, $userId, $authorization);
+        $result = $this->callMeteredProvider($call, $language, $userId);
+        $this->assertAgentStableOrCancelReservation($call, $ownerUserId, $userId, $authorization);
+        $this->settleMeteredCall($call, $result, $mediaId, $language);
+
+        return $result;
+    }
+
+    /**
+     * @return array{
+     *     agent_id: int,
+     *     agent_principal_id: ?int,
+     *     configured_principal_id: ?int,
+     *     provider: SpeechToTextProviderInterface,
+     *     asset: array{status: 'data_url'|'local', bytes: string, mime: string},
+     *     context: MeteringContext,
+     *     subject: SpeechSubject,
+     *     duration_ms: ?float
+     * }
+     */
+    private function prepareMeteredCall(
+        string $mediaId,
+        ?int $ownerUserId,
+        ?int $requestedAgentId,
+        int $userId,
+        ?string $language,
+        ?SpeechAuthorizationSnapshot $authorization,
+    ): array {
+        // Establish that the caller may read the asset before resolving its provider.
+        $asset = $this->loadAsset($mediaId, $ownerUserId);
+        $agentId = $requestedAgentId ?? 0;
+        $agentId = max(0, $agentId);
+        $agentPrincipalId = $this->agentPrincipalId($agentId, $ownerUserId, $userId);
+        if ($agentId > 0 && $agentPrincipalId === null) {
+            throw SpeechTranscribeException::providerUnavailable('The authorized agent could not be resolved.');
+        }
+
+        $provider = $this->registry->configuredProvider($userId, $agentId);
+        if ($provider === null) {
+            throw SpeechTranscribeException::providerUnavailable(
+                'No speech-to-text provider is configured. Add an API key in Settings → Tools for OpenAI-compatible STT (Mistral, OpenAI Whisper, Groq, etc.) or install spora-plugin-muse.',
+            );
+        }
+        $configuredPrincipalId = $this->registry->effectiveConfigurationPrincipalId();
+        $this->assertAgentPrincipalStable(
+            $agentId,
+            $ownerUserId,
+            $userId,
+            $agentPrincipalId,
+            $authorization,
+            $configuredPrincipalId,
+        );
+        if ($agentId > 0 && $configuredPrincipalId !== null && $configuredPrincipalId !== $agentPrincipalId) {
+            throw SpeechTranscribeException::providerUnavailable('Speech provider ownership changed while resolving its configuration.');
+        }
+
+        $context = $this->meteringContext($agentId, $userId, $configuredPrincipalId ?? $agentPrincipalId);
+        $identity = $this->registry->meteringIdentity($provider);
+        $probe = $this->metadataExtractor?->extractAudioVideoMeta($asset['bytes'], $asset['mime']);
+        $durationMs = isset($probe['duration_seconds']) ? $probe['duration_seconds'] * 1000 : null;
+        $subject = new SpeechSubject(
+            $identity['provider'],
+            $identity['model'],
+            $mediaId,
+            $durationMs,
+            $this->registry->effectiveConfigurationIsGlobal(),
+            $language,
+        );
+
+        return [
+            'agent_id' => $agentId,
+            'agent_principal_id' => $agentPrincipalId,
+            'configured_principal_id' => $configuredPrincipalId,
+            'provider' => $provider,
+            'asset' => $asset,
+            'context' => $context,
+            'subject' => $subject,
+            'duration_ms' => $durationMs,
+        ];
+    }
+
+    /**
+     * @param array{
+     *     agent_id: int,
+     *     agent_principal_id: ?int,
+     *     configured_principal_id: ?int,
+     *     provider: SpeechToTextProviderInterface,
+     *     asset: array{status: 'data_url'|'local', bytes: string, mime: string},
+     *     context: MeteringContext,
+     *     subject: SpeechSubject,
+     *     duration_ms: ?float
+     * } $call
+     */
+    private function callMeteredProvider(array $call, ?string $language, int $userId): TranscriptionResult
+    {
+        try {
+            return $this->callProvider($call['provider'], $call['asset'], $language, $userId);
+        } catch (Throwable $e) {
+            $this->metering->cancelReservation($call['context']);
+            throw $e;
+        }
+    }
+
+    /**
+     * @param array{
+     *     agent_id: int,
+     *     agent_principal_id: ?int,
+     *     configured_principal_id: ?int,
+     *     provider: SpeechToTextProviderInterface,
+     *     asset: array{status: 'data_url'|'local', bytes: string, mime: string},
+     *     context: MeteringContext,
+     *     subject: SpeechSubject,
+     *     duration_ms: ?float
+     * } $call
+     */
+    private function settleMeteredCall(array $call, TranscriptionResult $result, string $mediaId, ?string $language): void
+    {
+        $subject = $call['subject'];
+        $settledSubject = new SpeechSubject(
+            $subject->provider,
+            $subject->model,
+            $mediaId,
+            $call['duration_ms'] ?? $result->durationMs,
+            $subject->installationPaid,
+            $language,
+            $subject->operationId,
+        );
+        $decision = $this->metering->settleSpeech(
+            $call['context'],
+            $settledSubject,
+            fn() => $this->persistTranscript($mediaId, $result),
+        );
+        if ($decision?->scope === 'speech:settlement') {
+            $this->metering->cancelReservation($call['context']);
+            throw SpeechTranscribeException::settlementFailed(
+                'Speech was transcribed, but usage settlement or transcript storage failed. Do not retry this request automatically.',
+            );
+        }
+        if ($decision?->isHard()) {
+            $this->metering->cancelReservation($call['context']);
+            throw SpeechTranscribeException::usageLimit($decision->reason);
+        }
+    }
+
+    private function persistTranscript(string $mediaId, TranscriptionResult $result): void
+    {
+        if (!$this->mediaArchive->writeTranscript($mediaId, $result, requirePayload: true)) {
+            throw new TranscriptAssetUnavailableException('The speech transcript asset no longer exists.');
+        }
+    }
+
+    private function assertAgentPrincipalStable(
+        int $agentId,
+        ?int $ownerUserId,
+        int $userId,
+        ?int $expectedPrincipalId,
+        ?SpeechAuthorizationSnapshot $authorization = null,
+        ?int $configuredPrincipalId = null,
+    ): void {
+        $currentPrincipalId = $this->agentPrincipalId($agentId, $ownerUserId, $userId);
+        $authorizationChanged = $authorization !== null
+            && ($authorization->agentId !== $agentId
+                || $currentPrincipalId !== $authorization->principalId
+                || $this->principalResolver?->ownerUserId($currentPrincipalId) !== $authorization->ownerUserId);
+        $configurationNoLongerVisible = $agentId === 0
+            && $configuredPrincipalId !== null
+            && ($this->principalService === null
+                || !in_array($configuredPrincipalId, $this->principalService->principalIdsForUser($userId), true));
+        if ($authorizationChanged
+            || $configurationNoLongerVisible
+            || ($agentId > 0 && $currentPrincipalId !== $expectedPrincipalId)) {
+            throw SpeechTranscribeException::providerUnavailable('Agent authorization changed during speech transcription.');
+        }
+    }
+
+    /** @param array{agent_id: int, agent_principal_id: ?int, configured_principal_id: ?int, context: MeteringContext} $call */
+    private function assertAgentStableOrCancelReservation(
+        array $call,
+        ?int $ownerUserId,
+        int $userId,
+        ?SpeechAuthorizationSnapshot $authorization,
+    ): void {
+        try {
+            $this->assertAgentPrincipalStable(
+                $call['agent_id'],
+                $ownerUserId,
+                $userId,
+                $call['agent_principal_id'],
+                $authorization,
+                $call['configured_principal_id'],
+            );
+        } catch (SpeechTranscribeException $e) {
+            $this->metering->cancelReservation($call['context']);
+            throw $e;
+        } catch (Throwable) {
+            $this->metering->cancelReservation($call['context']);
+            throw SpeechTranscribeException::providerUnavailable('Agent authorization could not be verified during speech transcription.');
+        }
+    }
+
+    private function meteringContext(int $agentId, int $userId, ?int $resolvedPrincipalId): MeteringContext
+    {
+        $principalId = $resolvedPrincipalId
+            ?? ($agentId > 0 ? 0 : $this->userPrincipalId($userId));
+        return new MeteringContext(
+            0,
+            $agentId,
+            $principalId,
+            $userId > 0 ? $userId : null,
+            false,
+        );
+    }
+
+    private function agentPrincipalId(int $agentId, ?int $ownerUserId, int $userId): ?int
+    {
+        if ($agentId <= 0) {
+            return null;
+        }
+        $agent = $ownerUserId !== null && $this->agentService !== null
+            ? $this->agentService->getAgent($agentId, $userId)
+            : Agent::query()->find($agentId);
+
+        return $agent?->principal_id === null ? null : (int) $agent->principal_id;
+    }
+
+    private function userPrincipalId(int $userId): int
+    {
+        if ($userId <= 0) {
+            return 0;
+        }
+        if ($this->principalService !== null) {
+            return (int) $this->principalService->ensureUserPrincipal($userId)->id;
+        }
+        $id = Principal::query()->where('type', Principal::TYPE_USER)->where('user_id', $userId)->value('id');
+        return $id === null ? 0 : (int) $id;
     }
 
     /**

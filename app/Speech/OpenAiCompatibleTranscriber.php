@@ -102,7 +102,7 @@ use Throwable;
     description: 'Per-request HTTP timeout. Increase for slow vendors.',
     validation: '/^\d+$/',
 )]
-final class OpenAiCompatibleTranscriber implements SpeechToTextProviderInterface
+final class OpenAiCompatibleTranscriber implements SpeechToTextProviderInterface, SpeechMeteringIdentityProviderInterface
 {
     private const DEFAULT_NAME = 'openai_compatible';
     private const DEFAULT_DISPLAY_NAME = 'OpenAI Compatible';
@@ -173,6 +173,15 @@ final class OpenAiCompatibleTranscriber implements SpeechToTextProviderInterface
     public function boundSettings(): array
     {
         return $this->boundSettings ?? [];
+    }
+
+    public function meteringIdentity(): array
+    {
+        $settings = $this->boundSettings ?? [];
+        $baseUrl = $this->resolveStringSetting($settings, 'base_url', self::DEFAULT_BASE_URL);
+        $host = strtolower((string) (parse_url($baseUrl, PHP_URL_HOST) ?: 'unknown'));
+        return ['provider' => 'openai-compatible:' . $host,
+            'model' => $this->resolveStringSetting($settings, 'model', self::DEFAULT_MODEL)];
     }
 
     public function getName(): string

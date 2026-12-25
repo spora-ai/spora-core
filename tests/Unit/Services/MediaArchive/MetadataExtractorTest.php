@@ -6,6 +6,9 @@ namespace Tests\Unit\Services\MediaArchive;
 
 use Psr\Log\NullLogger;
 use ReflectionClass;
+use RuntimeException;
+use Spora\Services\MediaArchive\AudioVideoDurationParser;
+use Spora\Services\MediaArchive\AudioVideoDurationProbe;
 use Spora\Services\MediaArchive\MediaType;
 use Spora\Services\MediaArchive\MetadataExtractor;
 
@@ -96,6 +99,117 @@ describe('MetadataExtractor::extractImageMeta', function (): void {
 });
 
 describe('MetadataExtractor::extractAudioVideoMeta', function (): void {
+    it('waits for normal ffprobe exit and bounds a child that closes pipes then ignores TERM', function (): void {
+        $probe = new AudioVideoDurationProbe(new NullLogger(), false);
+        $wait = (new ReflectionClass($probe))->getMethod('waitForProcess')->getClosure($probe);
+
+        $normal = proc_open([PHP_BINARY, '-r', 'exit(7);'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $normalPipes);
+        if (!is_resource($normal)) {
+            $this->markTestSkipped('proc_open unavailable on this platform');
+        }
+        foreach ($normalPipes as $pipe) {
+            fclose($pipe);
+        }
+        expect($wait($normal, microtime(true) + 1.0))->toBe(7);
+
+        $stubborn = proc_open(
+            ['/bin/sh', '-c', 'exec >/dev/null 2>&1; trap "" TERM; while :; do :; done'],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $stubbornPipes,
+        );
+        if (!is_resource($stubborn)) {
+            $this->markTestSkipped('proc_open unavailable on this platform');
+        }
+        $stubbornPid = proc_get_status($stubborn)['pid'];
+        foreach ($stubbornPipes as $pipe) {
+            fclose($pipe);
+        }
+        $start = microtime(true);
+        try {
+            expect($wait($stubborn, $start + 0.05))->toBeNull()
+                ->and(microtime(true) - $start)->toBeLessThan(0.5);
+            if (function_exists('posix_kill')) {
+                expect(posix_kill($stubbornPid, 0))->toBeFalse();
+            }
+        } finally {
+            if (is_resource($stubborn)) {
+                $status = proc_get_status($stubborn);
+                if ($status['running']) {
+                    proc_terminate($stubborn, 9);
+                }
+                proc_close($stubborn);
+            }
+        }
+    });
+
+    it('falls back to packets after a signaled normal probe and reaps that child', function (): void {
+        $binDir = sys_get_temp_dir() . '/spora-fake-ffprobe-signal-' . bin2hex(random_bytes(4));
+        mkdir($binDir, 0755, true);
+        $bin = $binDir . '/ffprobe';
+        $pidFile = $binDir . '/pid';
+        file_put_contents($bin, "#!/bin/sh\nfor arg do\n  if [ \"\$arg\" = '-show_packets' ]; then\n    printf '0.000000,0.000000,0.020000\\n0.020000,0.020000,0.020000\\n'\n    exit 0\n  fi\ndone\necho \$\$ > " . escapeshellarg($pidFile) . "\nkill -TERM \$\$\n");
+        chmod($bin, 0755);
+        $previousPath = getenv('PATH');
+        putenv('PATH=' . $binDir . ':' . ($previousPath === false ? '' : $previousPath));
+
+        try {
+            $probe = new AudioVideoDurationProbe(new NullLogger(), true);
+            expect($probe->extract("audio bytes", true))->toBe(0.04);
+            $pid = (int) file_get_contents($pidFile);
+            if (function_exists('posix_kill')) {
+                expect(posix_kill($pid, 0))->toBeFalse();
+            }
+        } finally {
+            putenv('PATH=' . ($previousPath === false ? '' : $previousPath));
+            @unlink($bin);
+            @unlink($pidFile);
+            @rmdir($binDir);
+        }
+    });
+
+    it('uses the audio packet timeline when ffprobe has no finite format or stream duration', function (): void {
+        $bin = sys_get_temp_dir() . '/spora-fake-ffprobe-packets-' . bin2hex(random_bytes(4));
+        file_put_contents($bin, "#!/bin/sh\nprintf '0.000000,0.000000,0.020000\\n0.020000,0.020000,0.020000\\n'\n");
+        chmod($bin, 0755);
+        $input = tempnam(sys_get_temp_dir(), 'spora-packet-input-');
+
+        try {
+            if (!is_string($input)) {
+                throw new RuntimeException('Could not create packet timeline fixture file.');
+            }
+            $probe = new AudioVideoDurationProbe(new NullLogger(), true);
+            $timeline = (new ReflectionClass($probe))->getMethod('invokePacketTimeline');
+            expect($timeline->invoke($probe, $bin, $input, microtime(true) + 2.0))->toBe(0.04);
+        } finally {
+            @unlink($bin);
+            if (is_string($input)) {
+                @unlink($input);
+            }
+        }
+    });
+
+    it('derives duration from audio stream time-base ticks when format duration is absent', function (): void {
+        $parser = new AudioVideoDurationParser(new NullLogger());
+        expect($parser->probeDuration(
+            '{"format":{},"streams":[{"codec_type":"audio","duration_ts":48000,"time_base":"1/48000"}]}',
+            0,
+            100,
+            true,
+        ))->toBe(1.0);
+    });
+
+    it('keeps container duration for generic video ingestion and prefers audio duration for speech metering', function (): void {
+        $parser = new AudioVideoDurationParser(new NullLogger());
+        $probe = '{"format":{"duration":"60.0"},"streams":[{"codec_type":"audio","duration":"10.0"}]}';
+
+        expect($parser->probeDuration($probe, 0, 100, false))->toBe(60.0)
+            ->and($parser->probeDuration($probe, 0, 100, true))->toBe(10.0);
+
+        $emptyFormat = '{"format":{"duration":"0"}}';
+        expect($parser->probeDuration($emptyFormat, 0, 100, false))->toBe(0.0)
+            ->and($parser->probeDuration($emptyFormat, 0, 100, true))->toBeNull();
+    });
+
     it('returns null duration when ffprobe is disabled (never throws)', function (): void {
         $mp4 = pack('N', 32) . 'ftyp' . 'isom' . str_repeat("\x00", 64);
         $result = makeExtractor(false)->extractAudioVideoMeta($mp4, 'video/mp4');
@@ -137,7 +251,7 @@ describe('MetadataExtractor::extractAudioVideoMeta', function (): void {
             // make the test slow. We exercise the drainOnce + timeout
             // path directly via a private-method reflection call instead
             // of running the full 5s extractor deadline.
-            $extractor = new MetadataExtractor(new NullLogger(), true);
+            $extractor = new AudioVideoDurationProbe(new NullLogger(), true);
             $reflection = new ReflectionClass($extractor);
             $drain = $reflection->getMethod('drainOnce');
             // Bind as a closure so by-reference parameters survive the call.
@@ -181,7 +295,7 @@ describe('MetadataExtractor::extractAudioVideoMeta', function (): void {
 
 describe('MetadataExtractor::drainOnce', function (): void {
     it('returns DRAIN_EOF when both pipes have hit EOF', function (): void {
-        $extractor = makeExtractor();
+        $extractor = new AudioVideoDurationProbe(new NullLogger(), false);
         $reflection = new ReflectionClass($extractor);
         $drain = $reflection->getMethod('drainOnce');
         // Bind as a closure so by-reference parameters survive the call.
@@ -218,6 +332,29 @@ describe('MetadataExtractor::drainOnce', function (): void {
         fclose($stderr);
         @unlink($stdoutPath);
         @unlink($stderrPath);
+    });
+
+    it('bounds each stdout and stderr read before allocating the chunk', function (): void {
+        $probe = new AudioVideoDurationProbe(new NullLogger(), false);
+        $accumulate = (new ReflectionClass($probe))->getMethod('accumulateChunks')->getClosure($probe);
+        $stdout = fopen('php://temp', 'w+b');
+        $stderr = fopen('php://temp', 'w+b');
+        if ($stdout === false || $stderr === false) {
+            $this->markTestSkipped('temporary stream unavailable');
+        }
+        fwrite($stdout, str_repeat('x', 10 * 1024 * 1024));
+        fwrite($stderr, str_repeat('e', 16 * 1024));
+        rewind($stdout);
+        rewind($stderr);
+
+        $stdoutBuffer = '';
+        $accumulate([$stdout, $stderr], $stdout, $stdoutBuffer);
+
+        expect(strlen($stdoutBuffer))->toBe(8_388_609)
+            ->and(ftell($stderr))->toBe(8_192);
+
+        fclose($stdout);
+        fclose($stderr);
     });
 });
 

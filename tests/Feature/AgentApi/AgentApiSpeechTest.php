@@ -4,16 +4,30 @@ declare(strict_types=1);
 
 namespace Tests\Feature\AgentApi;
 
+use Closure;
 use Illuminate\Database\Capsule\Manager as Capsule;
+use Illuminate\Events\Dispatcher;
+use RuntimeException;
 use Spora\Drivers\AnthropicCompatibleDriver;
 use Spora\Drivers\ValueObjects\LLMResponse;
 use Spora\Http\AgentApi\AgentApiSpeechController;
+use Spora\Metering\LlmUsage;
+use Spora\Metering\MeteringContext;
+use Spora\Metering\MeteringSubject;
+use Spora\Metering\SpeechSubject;
+use Spora\Metering\ToolUsage;
+use Spora\Metering\UsageDecision;
+use Spora\Metering\UsageMeterInterface;
 use Spora\Models\Agent;
+use Spora\Models\ApiCallback;
+use Spora\Models\GroupMembership;
 use Spora\Models\MediaAsset;
 use Spora\Models\Task;
 use Spora\Models\TaskHistory;
 use Spora\OpenApi\RouteToOpenApi;
+use Spora\Services\ApiKeys\ApiKeyContext;
 use Spora\Services\ApiKeys\ApiKeyFileIngest;
+use Spora\Services\GroupService;
 use Spora\Services\PrincipalResolver;
 use Spora\Services\PrincipalService;
 use Spora\Speech\SpeechToTextProviderInterface;
@@ -98,6 +112,53 @@ final class StubOtherSpeechProvider extends StubSpeechProvider
     }
 }
 
+final class ApiSpeechMeter implements UsageMeterInterface
+{
+    /** @var list<array{MeteringContext, SpeechSubject}> */
+    public array $evaluated = [];
+
+    /** @var list<array{MeteringContext, SpeechSubject}> */
+    public array $settled = [];
+
+    public int $cancelled = 0;
+
+    public ?UsageDecision $preflight = null;
+
+    public ?UsageDecision $settlement = null;
+
+    public function __construct(private readonly ?Closure $afterPreflight = null) {}
+
+    public function evaluate(MeteringContext $context, MeteringSubject $subject): ?UsageDecision
+    {
+        return null;
+    }
+
+    public function recordLlmUsage(MeteringContext $context, LlmUsage $usage): void {}
+
+    public function recordToolUsage(MeteringContext $context, ToolUsage $usage): void {}
+
+    public function evaluateSpeech(MeteringContext $context, SpeechSubject $subject): ?UsageDecision
+    {
+        $this->evaluated[] = [$context, $subject];
+        if ($this->afterPreflight !== null) {
+            ($this->afterPreflight)();
+        }
+        return $this->preflight;
+    }
+
+    public function settleSpeech(MeteringContext $context, SpeechSubject $subject, Closure $persistTranscript): ?UsageDecision
+    {
+        $this->settled[] = [$context, $subject];
+        $persistTranscript();
+        return $this->settlement;
+    }
+
+    public function cancelReservation(MeteringContext $context): void
+    {
+        $this->cancelled++;
+    }
+}
+
 /**
  * Voice input over the Agent API.
  *
@@ -114,7 +175,7 @@ describe('Agent API speech', function (): void {
      *
      * @param list<SpeechToTextProviderInterface> $providers
      */
-    function speechContainer(array $providers): \Psr\Container\ContainerInterface
+    function speechContainer(array $providers): \DI\Container
     {
         $llm = new ScriptedLlmDriver(new LLMResponse(content: 'ok', toolCalls: [], inputTokens: 1, outputTokens: 1, completionId: 's'));
 
@@ -229,6 +290,91 @@ describe('Agent API speech', function (): void {
         // The transcript is cached on the asset so a re-render does not
         // pay the provider again.
         expect(MediaAsset::query()->find($mediaId)->transcript)->toBe('hello from the recording');
+    });
+
+    it('refuses an API-key agent/principal/owner snapshot that changed before preflight', function (): void {
+        $seed = AgentApiTestSupport::seedAgent('stale-speech-snapshot');
+        [$keyRow, $key] = AgentApiTestSupport::mintKey($seed['agentId'], 'stale-speech-snapshot');
+        $provider = new StubSpeechProvider();
+        $meter = new ApiSpeechMeter();
+        $container = speechContainer([$provider]);
+        $container->set(UsageMeterInterface::class, $meter);
+        registerDriver(StubSpeechProvider::class);
+        $mediaId = ingestRecording($container, $seed);
+        $context = ApiKeyContext::forAgent($keyRow, Agent::findOrFail($seed['agentId']), new PrincipalResolver());
+
+        $other = AgentApiTestSupport::seedAgent('new-speech-owner');
+        Agent::query()->where('id', $seed['agentId'])->update(['principal_id' => $other['principalId']]);
+        $request = speechRequest('/api/v1/agent-api/transcribe', $key, ['media_id' => $mediaId]);
+        $request->attributes->set('api_key_context', $context);
+        $response = $container->get(AgentApiSpeechController::class)->transcribe($request);
+
+        expect($response->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+            ->and(AgentApiTestSupport::decode($response)['error']['code'])->toBe('SPEECH_PROVIDER_UNAVAILABLE')
+            ->and($meter->evaluated)->toBe([])
+            ->and($provider->calls)->toBe([]);
+    });
+
+    it('cancels the API-key speech reservation when agent ownership changes after preflight', function (): void {
+        $seed = AgentApiTestSupport::seedAgent('speech-transfer-after-check');
+        [, $key] = AgentApiTestSupport::mintKey($seed['agentId'], 'speech-transfer-after-check');
+        $provider = new StubSpeechProvider();
+        $other = AgentApiTestSupport::seedAgent('speech-new-owner-after-check');
+        $meter = new ApiSpeechMeter(afterPreflight: static function () use ($seed, $other): void {
+            Agent::query()->where('id', $seed['agentId'])->update(['principal_id' => $other['principalId']]);
+        });
+        $container = speechContainer([$provider]);
+        $container->set(UsageMeterInterface::class, $meter);
+        registerDriver(StubSpeechProvider::class);
+        $mediaId = ingestRecording($container, $seed);
+
+        $response = AgentApiTestSupport::call(
+            $container,
+            AgentApiSpeechController::class,
+            'transcribe',
+            speechRequest('/api/v1/agent-api/transcribe', $key, ['media_id' => $mediaId]),
+        );
+
+        expect($response->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+            ->and($meter->evaluated)->toHaveCount(1)
+            ->and($meter->cancelled)->toBe(1)
+            ->and($meter->settled)->toBe([])
+            ->and($provider->calls)->toBe([]);
+    });
+
+    it('cancels the API-key speech reservation when the group owner changes after preflight', function (): void {
+        $seed = AgentApiTestSupport::seedAgent('speech-group-owner-change');
+        $other = AgentApiTestSupport::seedAgent('speech-group-new-owner');
+        $groupService = new GroupService(new PrincipalService(new PrincipalResolver()));
+        $group = $groupService->createGroup($seed['userId'], 'Speech snapshot owner group');
+        $groupService->addMember($group->id, $other['userId'], GroupMembership::ROLE_MEMBER, $seed['userId']);
+        $groupPrincipalId = (int) Capsule::table('principals')->where('group_id', $group->id)->value('id');
+        Agent::query()->where('id', $seed['agentId'])->update(['principal_id' => $groupPrincipalId]);
+        [, $key] = AgentApiTestSupport::mintKey($seed['agentId'], 'speech-group-owner-change');
+        $provider = new StubSpeechProvider();
+        $meter = new ApiSpeechMeter(afterPreflight: static function () use ($group, $seed, $other): void {
+            Capsule::table('group_memberships')->where('group_id', $group->id)->where('user_id', $seed['userId'])
+                ->update(['role' => GroupMembership::ROLE_MEMBER]);
+            Capsule::table('group_memberships')->where('group_id', $group->id)->where('user_id', $other['userId'])
+                ->update(['role' => GroupMembership::ROLE_OWNER]);
+        });
+        $container = speechContainer([$provider]);
+        $container->set(UsageMeterInterface::class, $meter);
+        registerDriver(StubSpeechProvider::class);
+        $mediaId = ingestRecording($container, $seed);
+
+        $response = AgentApiTestSupport::call(
+            $container,
+            AgentApiSpeechController::class,
+            'transcribe',
+            speechRequest('/api/v1/agent-api/transcribe', $key, ['media_id' => $mediaId]),
+        );
+
+        expect($response->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+            ->and($meter->evaluated)->toHaveCount(1)
+            ->and($meter->cancelled)->toBe(1)
+            ->and($meter->settled)->toBe([])
+            ->and($provider->calls)->toBe([]);
     });
 
     it('uses the driver the agent pinned over the global default', function (): void {
@@ -581,6 +727,38 @@ describe('Agent API speech', function (): void {
         expect($history->first()->content)->toBe('hello from the recording');
     });
 
+    it('rejects a chat that cannot be continued before calling the speech provider', function (): void {
+        $seed = AgentApiTestSupport::seedAgent('cannot-continue-speech');
+        [, $key] = AgentApiTestSupport::mintKey($seed['agentId'], 'cannot-continue-speech');
+        $provider = new StubSpeechProvider();
+        $meter = new ApiSpeechMeter();
+        $container = speechContainer([$provider]);
+        $container->set(UsageMeterInterface::class, $meter);
+        registerDriver(StubSpeechProvider::class);
+        $mediaId = ingestRecording($container, $seed);
+        $task = Task::create([
+            'agent_id' => $seed['agentId'],
+            'principal_id' => $seed['principalId'],
+            'status' => 'QUEUED',
+            'user_prompt' => 'still queued',
+        ]);
+
+        $response = AgentApiTestSupport::call(
+            $container,
+            AgentApiSpeechController::class,
+            'transcribeAndSend',
+            speechRequest('/api/v1/agent-api/transcribe-and-send', $key, [
+                'media_id' => $mediaId,
+                'chat_id' => (int) $task->id,
+            ]),
+        );
+
+        expect($response->getStatusCode())->toBe(Response::HTTP_CONFLICT)
+            ->and(AgentApiTestSupport::decode($response)['error']['code'])->toBe('INVALID_STATE')
+            ->and($meter->evaluated)->toBe([])
+            ->and($provider->calls)->toBe([]);
+    });
+
     it('404s a chat that belongs to another agent', function (): void {
         $mine = AgentApiTestSupport::seedAgent('chat-mine');
         $theirs = AgentApiTestSupport::seedAgent('chat-theirs');
@@ -719,7 +897,7 @@ describe('Agent API speech', function (): void {
             speechRequest('/api/v1/agent-api/transcribe-and-send', $key, [
                 'media_id' => $mediaId,
                 'chat_id' => (int) $task->id,
-                'callback_url' => 'https://example.com/hooks/spora',
+                'callback_url' => 'https://198.51.100.10/hooks/spora',
             ]),
         );
 
@@ -744,7 +922,7 @@ describe('Agent API speech', function (): void {
             'transcribeAndSend',
             speechRequest('/api/v1/agent-api/transcribe-and-send', $key, [
                 'media_id' => $mediaId,
-                'callback_url' => 'https://example.com/hooks/spora',
+                'callback_url' => 'https://198.51.100.10/hooks/spora',
             ]),
         );
 
@@ -753,6 +931,52 @@ describe('Agent API speech', function (): void {
         $chatId = (int) AgentApiTestSupport::decode($response)['data']['chat']['id'];
         $callback = AgentApiTestSupport::callbackFor($chatId);
 
-        expect($callback->url)->toBe('https://example.com/hooks/spora');
+        expect($callback->url)->toBe('https://198.51.100.10/hooks/spora');
+    });
+
+    it('publishes the new chat callback status enum in OpenAPI', function (): void {
+        $spec = json_decode((string) json_encode((new RouteToOpenApi())->build()), true);
+        $response = $spec['paths']['/api/v1/agent-api/transcribe-and-send']['post']['responses']['202'];
+
+        expect($response['content']['application/json']['schema']['properties']['data']['properties']['callback_status']['enum'] ?? null)
+            ->toBe(['recorded', 'record_failed']);
+    });
+
+    it('reports callback persistence failure after creating the chat without inviting a duplicate request', function (): void {
+        $seed = AgentApiTestSupport::seedAgent('callback-write-failure');
+        [, $key] = AgentApiTestSupport::mintKey($seed['agentId'], 'callback-write-failure');
+        $container = speechContainer([new StubSpeechProvider()]);
+        $container->set(UsageMeterInterface::class, new ApiSpeechMeter());
+        registerDriver(StubSpeechProvider::class);
+        $mediaId = ingestRecording($container, $seed);
+        $previousDispatcher = ApiCallback::getEventDispatcher();
+        ApiCallback::setEventDispatcher(new Dispatcher());
+        ApiCallback::creating(static function (): never {
+            throw new RuntimeException('Simulated callback persistence failure');
+        });
+
+        try {
+            $response = AgentApiTestSupport::call(
+                $container,
+                AgentApiSpeechController::class,
+                'transcribeAndSend',
+                speechRequest('/api/v1/agent-api/transcribe-and-send', $key, [
+                    'media_id' => $mediaId,
+                    'callback_url' => 'https://198.51.100.10/hooks/spora',
+                ]),
+            );
+        } finally {
+            if ($previousDispatcher === null) {
+                ApiCallback::unsetEventDispatcher();
+            } else {
+                ApiCallback::setEventDispatcher($previousDispatcher);
+            }
+        }
+
+        $data = AgentApiTestSupport::decode($response)['data'];
+        expect($response->getStatusCode())->toBe(Response::HTTP_ACCEPTED)
+            ->and($data['callback_status'])->toBe('record_failed')
+            ->and(Task::find((int) $data['chat']['id']))->not->toBeNull()
+            ->and($data['transcription']['text'])->toBe('hello from the recording');
     });
 });

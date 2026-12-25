@@ -8,7 +8,7 @@ use JsonException;
 use OpenApi\Attributes as OA;
 use Spora\Auth\AuthService;
 use Spora\Http\Exceptions\SpeechTranscribeException;
-use Spora\Services\AgentService;
+use Spora\Services\AgentServiceInterface;
 use Spora\Speech\SpeechToTextException;
 use Spora\Speech\SpeechTranscriber;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -52,7 +52,7 @@ final class SpeechTranscribeController
     public function __construct(
         private readonly SpeechTranscriber $transcriber,
         private readonly AuthService $auth,
-        private readonly AgentService $agentService,
+        private readonly AgentServiceInterface $agentService,
     ) {}
 
     #[OA\Post(
@@ -74,7 +74,7 @@ final class SpeechTranscribeController
                         property: 'agent_id',
                         type: 'integer',
                         nullable: true,
-                        description: 'Optional agent id (must be owned by the caller). Accepted for backwards compatibility — the controller validates ownership but the speech cascade no longer threads agent_id into settings lookup, so per-agent STT overrides are out of scope.',
+                        description: 'Optional agent id (must be visible to the caller). Omitted, null and zero use the caller-scoped provider settings.',
                     ),
                 ],
             ),
@@ -92,9 +92,11 @@ final class SpeechTranscribeController
                 ),
             ),
             new OA\Response(response: 422, description: 'INVALID_AUDIO or validation error'),
+            new OA\Response(response: 429, description: 'USAGE_LIMIT_EXCEEDED. A limit can be reached at admission or settlement. Do not retry automatically.'),
+            new OA\Response(response: 500, description: 'SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically.'),
             new OA\Response(response: 404, description: 'MEDIA_NOT_FOUND'),
             new OA\Response(response: 502, description: 'SPEECH_PROVIDER_FAILED'),
-            new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE'),
+            new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. Admission errors occur before the provider call.'),
         ],
     )]
     public function transcribe(Request $request): JsonResponse
@@ -106,7 +108,7 @@ final class SpeechTranscribeController
 
             $result = $this->transcriber->transcribeOwned(
                 $payload['media_id'],
-                $agentId ?? 0,
+                $agentId,
                 $userId,
                 $payload['language'] ?? null,
             );
@@ -159,8 +161,8 @@ final class SpeechTranscribeController
      * "doesn't exist" from "not yours".
      *
      * Composers that don't know the agent (e.g. a global "New Chat"
-     * picker) omit the field and the cascade falls through to user /
-     * group / global as before. Passing `0` is treated as "no agent".
+     * picker) omit the field. Omission, null and zero all use the caller's
+     * user, group and global provider preferences.
      *
      * @param array{media_id: string, agent_id?: int} $payload
      *

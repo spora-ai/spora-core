@@ -76,6 +76,22 @@ function buildOaiProvider(array $settings, string $body = '{}', int $status = 20
     return new OpenAiCompatibleTranscriber($mock, $config);
 }
 
+test('metering identity uses the normalized endpoint hostname and bound model', function (): void {
+    $provider = buildOaiProvider([]);
+    expect($provider->meteringIdentity())->toBe([
+        'provider' => 'openai-compatible:api.openai.com', 'model' => 'whisper-1',
+    ]);
+
+    $provider->bindLabel('Renamed configuration');
+    $provider->bindSettings([
+        'base_url' => 'https://example-user:example-password@Speech.Example.Test:8443/v1',
+        'model' => 'custom-transcribe',
+    ]);
+    expect($provider->meteringIdentity())->toBe([
+        'provider' => 'openai-compatible:speech.example.test', 'model' => 'custom-transcribe',
+    ]);
+});
+
 test('bindLabel() caches the label; getName/getDisplayName return it', function (): void {
     $provider = buildOaiProvider([]);
 

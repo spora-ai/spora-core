@@ -11,6 +11,7 @@ interface MeteringSubject
 {
     public const KIND_LLM = 'llm';
     public const KIND_TOOL = 'tool';
+    public const KIND_SPEECH = 'speech';
 
     public function kind(): string;
 }

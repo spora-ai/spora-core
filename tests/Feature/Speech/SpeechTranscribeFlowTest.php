@@ -4,16 +4,28 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Speech;
 
+use Closure;
 use Illuminate\Database\Capsule\Manager as Capsule;
+use Mockery;
+use RuntimeException;
 use Spora\Auth\AuthService;
 use Spora\Core\Paths;
 use Spora\Core\SecurityManager;
 use Spora\Http\SpeechTranscribeController;
+use Spora\Metering\LlmUsage;
+use Spora\Metering\MeteringContext;
+use Spora\Metering\MeteringSubject;
+use Spora\Metering\SpeechSubject;
+use Spora\Metering\ToolUsage;
+use Spora\Metering\UsageDecision;
+use Spora\Metering\UsageMeterInterface;
+use Spora\Models\GroupMembership;
 use Spora\Models\MediaAsset;
 use Spora\Models\Principal;
 use Spora\Services\AgentPictures\AgentPictureService;
 use Spora\Services\AgentPrincipalService;
 use Spora\Services\AgentService;
+use Spora\Services\AgentServiceInterface;
 use Spora\Services\AutoAssetStore;
 use Spora\Services\DatabaseAssetStore;
 use Spora\Services\GroupService;
@@ -65,6 +77,65 @@ final class FlowStubRecorder
     public array $overridesWritten = [];
 }
 
+final class FlowSpeechMeter implements UsageMeterInterface
+{
+    /** @var list<array{MeteringContext, SpeechSubject}> */
+    public array $evaluated = [];
+    /** @var list<array{MeteringContext, SpeechSubject}> */
+    public array $settled = [];
+    public int $cancelled = 0;
+
+    public function __construct(
+        public ?UsageDecision $preflight = null,
+        public ?UsageDecision $settlement = null,
+        public ?Closure $afterPreflight = null,
+    ) {}
+
+    public function evaluate(MeteringContext $context, MeteringSubject $subject): ?UsageDecision
+    {
+        return null;
+    }
+
+    public function recordLlmUsage(MeteringContext $context, LlmUsage $usage): void {}
+
+    public function recordToolUsage(MeteringContext $context, ToolUsage $usage): void {}
+
+    public function evaluateSpeech(MeteringContext $context, SpeechSubject $subject): ?UsageDecision
+    {
+        $this->evaluated[] = [$context, $subject];
+        if ($this->afterPreflight !== null) {
+            ($this->afterPreflight)($context, $subject);
+        }
+        return $this->preflight;
+    }
+
+    public function settleSpeech(MeteringContext $context, SpeechSubject $subject, Closure $persistTranscript): ?UsageDecision
+    {
+        $this->settled[] = [$context, $subject];
+        if (!$this->settlement?->isHard()) {
+            $persistTranscript();
+        }
+        return $this->settlement;
+    }
+
+    public function cancelReservation(MeteringContext $context): void
+    {
+        $this->cancelled++;
+    }
+}
+
+final class FlowLlmOnlyMeter implements UsageMeterInterface
+{
+    public function evaluate(MeteringContext $context, MeteringSubject $subject): ?UsageDecision
+    {
+        return null;
+    }
+
+    public function recordLlmUsage(MeteringContext $context, LlmUsage $usage): void {}
+
+    public function recordToolUsage(MeteringContext $context, ToolUsage $usage): void {}
+}
+
 function buildFlowAgentService(): AgentService
 {
     $pluginLoader = new \Spora\Plugins\PluginLoader([], null);
@@ -84,10 +155,11 @@ function buildFlowController(
     PrincipalService $principalService,
     ToolConfigService $toolConfig,
     MockHttpClient $http,
-    AgentService $agentService,
+    AgentServiceInterface $agentService,
     MediaArchiveService $mediaArchive,
     MediaAssetReader $reader,
     string $providerClass = OpenAiCompatibleTranscriber::class,
+    ?UsageMeterInterface $usageMeter = null,
 ): SpeechTranscribeController {
     return new SpeechTranscribeController(
         transcriber: new SpeechTranscriber(
@@ -97,6 +169,9 @@ function buildFlowController(
             ),
             mediaReader: $reader,
             mediaArchive: $mediaArchive,
+            usageMeter: $usageMeter,
+            principalService: $principalService,
+            agentService: $agentService,
         ),
         auth: $auth,
         agentService: $agentService,
@@ -108,10 +183,11 @@ function buildFlowControllerWithSpeechPersistence(
     PrincipalService $principalService,
     ToolConfigService $toolConfig,
     MockHttpClient $http,
-    AgentService $agentService,
+    AgentServiceInterface $agentService,
     MediaArchiveService $mediaArchive,
     MediaAssetReader $reader,
     SecurityManager $security,
+    ?UsageMeterInterface $usageMeter = null,
 ): SpeechTranscribeController {
     // Wire the registry with a real SpeechProviderConfigPersistence so
     // tiers 1-4 of the cascade push decoded v2 settings into the
@@ -140,6 +216,9 @@ function buildFlowControllerWithSpeechPersistence(
             registry: $registry,
             mediaReader: $reader,
             mediaArchive: $mediaArchive,
+            usageMeter: $usageMeter,
+            principalService: $principalService,
+            agentService: $agentService,
         ),
         auth: $auth,
         agentService: $agentService,
@@ -244,6 +323,719 @@ function putAgentOverride(ToolConfigService $toolConfig, int $agentId, array $se
 {
     $toolConfig->putAgentOverride(OpenAiCompatibleTranscriber::class, $agentId, $settings);
 }
+
+function configureFlowGlobalSpeechProvider(array $fx): void
+{
+    $provider = new OpenAiCompatibleTranscriber(new MockHttpClient(), $fx['toolConfig']);
+    $registry = new SpeechToTextRegistry([$provider], $fx['principalService']);
+    $persistence = new SpeechProviderConfigPersistence(
+        $fx['security'],
+        new SpeechProviderConfigValidator($registry),
+        static fn(): SpeechToTextRegistry => $registry,
+    );
+    Capsule::table('speech_provider_configurations')->insert([
+        'principal_id' => null,
+        'provider_class' => OpenAiCompatibleTranscriber::class,
+        'display_name' => 'Flow global speech',
+        'settings' => $persistence->encodeSettingsString(OpenAiCompatibleTranscriber::class, [
+            'api_key' => 'sk-flow-global',
+            'base_url' => 'https://api.openai.com/v1',
+            'model' => 'gpt-transcribe',
+        ]),
+        'is_default' => true,
+        'is_global' => true,
+        'created_at' => date('Y-m-d H:i:s'),
+        'updated_at' => date('Y-m-d H:i:s'),
+    ]);
+}
+
+function configureFlowUserSpeechProvider(array $fx, int $principalId): void
+{
+    $provider = new OpenAiCompatibleTranscriber(new MockHttpClient(), $fx['toolConfig']);
+    $registry = new SpeechToTextRegistry([$provider], $fx['principalService']);
+    $persistence = new SpeechProviderConfigPersistence(
+        $fx['security'],
+        new SpeechProviderConfigValidator($registry),
+        static fn(): SpeechToTextRegistry => $registry,
+    );
+    $configId = (int) Capsule::table('speech_provider_configurations')->insertGetId([
+        'principal_id' => $principalId,
+        'provider_class' => OpenAiCompatibleTranscriber::class,
+        'display_name' => 'Flow user speech',
+        'settings' => $persistence->encodeSettingsString(OpenAiCompatibleTranscriber::class, [
+            'api_key' => 'sk-flow-user',
+            'base_url' => 'https://api.openai.com/v1',
+            'model' => 'gpt-transcribe',
+        ]),
+        'is_default' => false,
+        'is_global' => false,
+        'created_at' => date('Y-m-d H:i:s'),
+        'updated_at' => date('Y-m-d H:i:s'),
+    ]);
+    Capsule::table('principal_preferences')->insert([
+        'principal_id' => $principalId,
+        'preferred_speech_config_id' => $configId,
+        'created_at' => date('Y-m-d H:i:s'),
+        'updated_at' => date('Y-m-d H:i:s'),
+    ]);
+}
+
+test('no-agent metering accepts a user-scoped provider configuration', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-user-config@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    configureFlowUserSpeechProvider($fx, $userPrincipalId);
+    $meter = new FlowSpeechMeter();
+    $http = new MockHttpClient([new MockResponse(json_encode(['text' => 'Personal transcript'], JSON_THROW_ON_ERROR))]);
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($http->getRequestsCount())->toBe(1)
+        ->and($meter->evaluated[0][0]->agentId)->toBe(0)
+        ->and($meter->evaluated[0][0]->principalId)->toBe($userPrincipalId)
+        ->and($meter->evaluated[0][1]->installationPaid)->toBeFalse()
+        ->and($meter->settled)->toHaveCount(1);
+});
+
+test('no-agent metering attributes group-preference speech to the selected group principal', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-group-preference@example.com', 'Password1!');
+    $group = (new GroupService($fx['principalService']))->createGroup($userId, 'Caller group speech preference');
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    configureFlowUserSpeechProvider($fx, $groupPrincipalId);
+    $http = new MockHttpClient([
+        new MockResponse(json_encode(['text' => 'Omitted agent'], JSON_THROW_ON_ERROR)),
+        new MockResponse(json_encode(['text' => 'Explicit zero agent'], JSON_THROW_ON_ERROR)),
+    ]);
+    $meter = new FlowSpeechMeter();
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $omitted = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+    $zero = $controller->transcribe(jsonPost(['media_id' => $asset->id, 'agent_id' => 0]));
+
+    expect($omitted->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($zero->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($meter->evaluated)->toHaveCount(2)
+        ->and($meter->evaluated[0][0]->principalId)->toBe($groupPrincipalId)
+        ->and($meter->evaluated[1][0]->principalId)->toBe($groupPrincipalId)
+        ->and($meter->evaluated[0][1]->installationPaid)->toBeFalse()
+        ->and($meter->evaluated[1][1]->installationPaid)->toBeFalse()
+        ->and($meter->settled[0][0]->principalId)->toBe($groupPrincipalId)
+        ->and($meter->settled[1][0]->principalId)->toBe($groupPrincipalId);
+});
+
+test('metered group-preference access is rechecked before dispatch and after provider return', function (): void {
+    $fx = buildFlowFixtures();
+    $ownerUserId = bootAuth($fx['auth'], 'speech-group-access-owner@example.com', 'Password1!');
+    $groupService = new GroupService($fx['principalService']);
+    $group = $groupService->createGroup($ownerUserId, 'Speech access-check group');
+    $userId = bootAuth($fx['auth'], 'speech-group-access-member@example.com', 'Password1!');
+    $groupService->addMember($group->id, $userId, GroupMembership::ROLE_MEMBER, $ownerUserId);
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    configureFlowUserSpeechProvider($fx, $groupPrincipalId);
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $preflightMeter = new FlowSpeechMeter(afterPreflight: static function () use ($group, $userId): void {
+        Capsule::table('group_memberships')->where('group_id', $group->id)->where('user_id', $userId)->delete();
+    });
+    $preflightHttp = new MockHttpClient([new MockResponse(json_encode(['text' => 'Must not dispatch'], JSON_THROW_ON_ERROR))]);
+    $preflightController = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $preflightHttp,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $preflightMeter,
+    );
+
+    $beforeProvider = $preflightController->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($beforeProvider->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and($preflightHttp->getRequestsCount())->toBe(0)
+        ->and($preflightMeter->cancelled)->toBe(1)
+        ->and($preflightMeter->settled)->toBe([]);
+
+    $groupService->addMember($group->id, $userId, GroupMembership::ROLE_MEMBER, $ownerUserId);
+    $providerMeter = new FlowSpeechMeter();
+    $providerHttp = new MockHttpClient(static function () use ($group, $userId): MockResponse {
+        Capsule::table('group_memberships')->where('group_id', $group->id)->where('user_id', $userId)->delete();
+        return new MockResponse(json_encode(['text' => 'Must not settle'], JSON_THROW_ON_ERROR));
+    });
+    $providerController = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $providerHttp,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $providerMeter,
+    );
+
+    $afterProvider = $providerController->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($afterProvider->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and($providerHttp->getRequestsCount())->toBe(1)
+        ->and($providerMeter->cancelled)->toBe(1)
+        ->and($providerMeter->settled)->toBe([])
+        ->and(MediaAsset::query()->find($asset->id)?->transcript)->toBeNull();
+});
+
+test('no meter and an LLM-only meter keep the caller-scoped speech path', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'legacy-meter-speech@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    configureFlowUserSpeechProvider($fx, $userPrincipalId);
+    $http = new MockHttpClient([
+        new MockResponse(json_encode(['text' => 'No meter'], JSON_THROW_ON_ERROR)),
+        new MockResponse(json_encode(['text' => 'LLM-only meter'], JSON_THROW_ON_ERROR)),
+    ]);
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $withoutMeter = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+    );
+    $llmOnly = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        new FlowLlmOnlyMeter(),
+    );
+
+    expect($withoutMeter->transcribe(jsonPost(['media_id' => $asset->id]))->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($llmOnly->transcribe(jsonPost(['media_id' => $asset->id]))->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($http->getRequestsCount())->toBe(2);
+});
+
+test('metered global transcription settles exact provider identity, user payer, and provider duration', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-global@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    configureFlowGlobalSpeechProvider($fx);
+    $http = new MockHttpClient([new MockResponse(json_encode([
+        'text' => 'Metered transcript', 'duration' => 37.5,
+    ], JSON_THROW_ON_ERROR))]);
+    $meter = new FlowSpeechMeter();
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($http->getRequestsCount())->toBe(1)
+        ->and($meter->evaluated)->toHaveCount(1)
+        ->and($meter->settled)->toHaveCount(1);
+    [$admissionContext, $admission] = $meter->evaluated[0];
+    [$settledContext, $settled] = $meter->settled[0];
+    expect($admissionContext->principalId)->toBe($userPrincipalId)
+        ->and($admissionContext->triggerUserId)->toBe($userId)
+        ->and($admission->provider)->toBe('openai-compatible:api.openai.com')
+        ->and($admission->model)->toBe('gpt-transcribe')
+        ->and($admission->installationPaid)->toBeTrue()
+        ->and($admission->durationMs)->toBeNull()
+        ->and($settled->operationId)->toBe($admission->operationId)
+        ->and($settledContext)->toBe($admissionContext)
+        ->and($settled->durationMs)->toBe(37500.0)
+        ->and($meter->cancelled)->toBe(0)
+        ->and(MediaAsset::query()->find($asset->id)?->transcript)->toBe('Metered transcript');
+});
+
+test('repeated transcriptions of one media asset receive distinct operation IDs', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-repeat@example.com', 'Password1!');
+    configureFlowGlobalSpeechProvider($fx);
+    $http = new MockHttpClient([
+        new MockResponse(json_encode(['text' => 'First transcript'], JSON_THROW_ON_ERROR)),
+        new MockResponse(json_encode(['text' => 'Second transcript'], JSON_THROW_ON_ERROR)),
+    ]);
+    $meter = new FlowSpeechMeter();
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $first = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+    $second = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($first->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($second->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($meter->evaluated)->toHaveCount(2)
+        ->and($meter->settled)->toHaveCount(2)
+        ->and($meter->settled[0][1]->operationId)->toBe($meter->evaluated[0][1]->operationId)
+        ->and($meter->settled[1][1]->operationId)->toBe($meter->evaluated[1][1]->operationId)
+        ->and($meter->evaluated[0][1]->operationId)->not->toBe($meter->evaluated[1][1]->operationId);
+});
+
+test('metered company-agent transcription charges the agent principal even with a global provider', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-company@example.com', 'Password1!');
+    $group = (new GroupService($fx['principalService']))->createGroup($userId, 'Metered speech group');
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    $agentId = (int) Capsule::table('agents')->insertGetId([
+        'name' => 'Group speech agent', 'principal_id' => $groupPrincipalId,
+        'created_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s'),
+    ]);
+    configureFlowGlobalSpeechProvider($fx);
+    $http = new MockHttpClient([new MockResponse(json_encode([
+        'text' => 'Company transcript', 'duration' => 12.25,
+    ], JSON_THROW_ON_ERROR))]);
+    $meter = new FlowSpeechMeter();
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id, 'agent_id' => $agentId]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($meter->evaluated)->toHaveCount(1)
+        ->and($meter->evaluated[0][0]->principalId)->toBe($groupPrincipalId)
+        ->and($meter->evaluated[0][0]->agentId)->toBe($agentId)
+        ->and($meter->evaluated[0][1]->installationPaid)->toBeTrue()
+        ->and($meter->settled[0][0]->principalId)->toBe($groupPrincipalId)
+        ->and($meter->settled[0][1]->durationMs)->toBe(12250.0);
+});
+
+test('omitted session agent stays caller-scoped when readable media links to an authorized agent', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-inferred-agent@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    $group = (new GroupService($fx['principalService']))->createGroup($userId, 'Inferred speech group');
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    $agent = $fx['agentService']->createAgent($userId, ['name' => 'Linked speech agent'], $groupPrincipalId);
+    configureFlowGlobalSpeechProvider($fx);
+    $meter = new FlowSpeechMeter();
+    $http = new MockHttpClient([new MockResponse(json_encode(['text' => 'Inferred transcript'], JSON_THROW_ON_ERROR))]);
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+    Capsule::table('media_assets')->where('id', $asset->id)->update(['agent_id' => $agent->id]);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($meter->evaluated[0][0]->agentId)->toBe(0)
+        ->and($meter->evaluated[0][0]->principalId)->toBe($userPrincipalId)
+        ->and($meter->evaluated[0][1]->installationPaid)->toBeTrue();
+});
+
+test('omitted session agent keeps caller preference when linked agent has no configuration', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-inferred-fallback@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    $group = (new GroupService($fx['principalService']))->createGroup($userId, 'Unconfigured inferred group');
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    $agent = $fx['agentService']->createAgent($userId, ['name' => 'No group STT agent'], $groupPrincipalId);
+    configureFlowUserSpeechProvider($fx, $userPrincipalId);
+    $http = new MockHttpClient([new MockResponse(json_encode(['text' => 'Caller preference'], JSON_THROW_ON_ERROR))]);
+    $meter = new FlowSpeechMeter();
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+    Capsule::table('media_assets')->where('id', $asset->id)->update(['agent_id' => $agent->id]);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($http->getRequestsCount())->toBe(1)
+        ->and($meter->evaluated[0][0]->agentId)->toBe(0)
+        ->and($meter->evaluated[0][0]->principalId)->toBe($userPrincipalId)
+        ->and($meter->evaluated[0][1]->installationPaid)->toBeFalse();
+});
+
+test('explicit agent_id zero does not infer a linked agent for metering', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-explicit-zero@example.com', 'Password1!');
+    $group = (new GroupService($fx['principalService']))->createGroup($userId, 'Explicit-zero group');
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    $agent = $fx['agentService']->createAgent($userId, ['name' => 'Linked explicit-zero agent'], $groupPrincipalId);
+    configureFlowGlobalSpeechProvider($fx);
+    $http = new MockHttpClient([new MockResponse(json_encode(['text' => 'Caller scoped'], JSON_THROW_ON_ERROR))]);
+    $meter = new FlowSpeechMeter();
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+    Capsule::table('media_assets')->where('id', $asset->id)->update(['agent_id' => $agent->id]);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id, 'agent_id' => 0]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and($meter->evaluated[0][0]->agentId)->toBe(0)
+        ->and($meter->evaluated[0][0]->principalId)->toBe((int) $fx['principalService']->ensureUserPrincipal($userId)->id);
+});
+
+test('metered transcription cancels admission if agent ownership changes before provider dispatch', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-agent-transfer@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    $group = (new GroupService($fx['principalService']))->createGroup($userId, 'Transferred speech group');
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    $agent = $fx['agentService']->createAgent($userId, ['name' => 'Transfer speech agent'], $userPrincipalId);
+    configureFlowGlobalSpeechProvider($fx);
+    $meter = new FlowSpeechMeter(afterPreflight: static function () use ($agent, $groupPrincipalId): void {
+        Capsule::table('agents')->where('id', $agent->id)->update(['principal_id' => $groupPrincipalId]);
+    });
+    $http = new MockHttpClient([new MockResponse('{}')]);
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id, 'agent_id' => $agent->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and($http->getRequestsCount())->toBe(0)
+        ->and($meter->evaluated[0][0]->principalId)->toBe($userPrincipalId)
+        ->and($meter->cancelled)->toBe(1)
+        ->and($meter->settled)->toBe([]);
+});
+
+test('metered transcription cancels admission if agent ownership changes during provider dispatch', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-agent-provider-transfer@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    $group = (new GroupService($fx['principalService']))->createGroup($userId, 'Provider-time transfer group');
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    $agent = $fx['agentService']->createAgent($userId, ['name' => 'Provider-time transfer agent'], $userPrincipalId);
+    configureFlowGlobalSpeechProvider($fx);
+    $meter = new FlowSpeechMeter();
+    $http = new MockHttpClient(static function () use ($agent, $groupPrincipalId): MockResponse {
+        Capsule::table('agents')->where('id', $agent->id)->update(['principal_id' => $groupPrincipalId]);
+        return new MockResponse(json_encode(['text' => 'Must not persist'], JSON_THROW_ON_ERROR));
+    });
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id, 'agent_id' => (int) $agent->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and($http->getRequestsCount())->toBe(1)
+        ->and($meter->evaluated[0][0]->principalId)->toBe($userPrincipalId)
+        ->and($meter->settled)->toBe([])
+        ->and($meter->cancelled)->toBe(1)
+        ->and(MediaAsset::query()->find($asset->id)?->transcript)->toBeNull();
+});
+
+test('metered transcription cancels admission when post-preflight authorization lookup throws', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-agent-auth-error@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    $agent = $fx['agentService']->createAgent($userId, ['name' => 'Authorization race agent'], $userPrincipalId);
+    configureFlowGlobalSpeechProvider($fx);
+    $lookups = 0;
+    $agentService = Mockery::mock(AgentServiceInterface::class);
+    $agentService->shouldReceive('getAgent')->times(4)->andReturnUsing(
+        static function () use (&$lookups, $agent): mixed {
+            $lookups++;
+            if ($lookups === 4) {
+                throw new RuntimeException('authorization lookup failed');
+            }
+
+            return $agent;
+        },
+    );
+    $meter = new FlowSpeechMeter();
+    $http = new MockHttpClient([new MockResponse('{}')]);
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $agentService,
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id, 'agent_id' => $agent->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and($http->getRequestsCount())->toBe(0)
+        ->and($meter->evaluated)->toHaveCount(1)
+        ->and($meter->cancelled)->toBe(1)
+        ->and($meter->settled)->toBe([]);
+});
+
+test('retired media during speech processing fails settlement and never returns a transcript', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-retired-media@example.com', 'Password1!');
+    configureFlowGlobalSpeechProvider($fx);
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+    $meter = new FlowSpeechMeter(afterPreflight: static function () use ($asset): void {
+        Capsule::table('media_assets')->where('id', $asset->id)->delete();
+    });
+    $http = new MockHttpClient([new MockResponse(json_encode(['text' => 'Not retained'], JSON_THROW_ON_ERROR))]);
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_INTERNAL_SERVER_ERROR)
+        ->and(json_decode((string) $response->getContent(), true)['error']['code'])->toBe('SPEECH_SETTLEMENT_FAILED')
+        ->and($http->getRequestsCount())->toBe(1)
+        ->and($meter->settled)->toHaveCount(1)
+        ->and($meter->cancelled)->toBe(1);
+});
+
+test('speech preflight denial happens before the provider and a provider failure cancels its reservation', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-preflight@example.com', 'Password1!');
+    configureFlowGlobalSpeechProvider($fx);
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+    $meter = new FlowSpeechMeter(preflight: new UsageDecision('budget exhausted'));
+    $http = new MockHttpClient([new MockResponse('{}')]);
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+
+    $denied = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($denied->getStatusCode())->toBe(Response::HTTP_TOO_MANY_REQUESTS)
+        ->and($http->getRequestsCount())->toBe(0)
+        ->and($meter->settled)->toBe([])
+        ->and($meter->cancelled)->toBe(0);
+
+    $meter = new FlowSpeechMeter();
+    $http = new MockHttpClient([new MockResponse('provider unavailable', ['http_code' => 503])]);
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $failed = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($failed->getStatusCode())->toBe(Response::HTTP_BAD_GATEWAY)
+        ->and($http->getRequestsCount())->toBe(1)
+        ->and($meter->evaluated)->toHaveCount(1)
+        ->and($meter->settled)->toBe([])
+        ->and($meter->cancelled)->toBe(1)
+        ->and(MediaAsset::query()->find($asset->id)?->transcript)->toBeNull();
+});
+
+test('speech admission meter outage cancels its hold and fails closed before provider dispatch', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-admission-outage@example.com', 'Password1!');
+    configureFlowGlobalSpeechProvider($fx);
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+    $meter = new FlowSpeechMeter(preflight: new UsageDecision('Usage check unavailable.', scope: 'usage:unavailable'));
+    $http = new MockHttpClient([new MockResponse('{}')]);
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and(json_decode((string) $response->getContent(), true)['error']['code'])->toBe('SPEECH_ADMISSION_UNAVAILABLE')
+        ->and($http->getRequestsCount())->toBe(0)
+        ->and($meter->evaluated)->toHaveCount(1)
+        ->and($meter->settled)->toBe([])
+        ->and($meter->cancelled)->toBe(1);
+
+    $throwingMeter = new FlowSpeechMeter(afterPreflight: static function (): void {
+        throw new RuntimeException('meter preflight failed');
+    });
+    $throwingController = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $throwingMeter,
+    );
+    $guardFailure = $throwingController->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($guardFailure->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and(json_decode((string) $guardFailure->getContent(), true)['error']['code'])->toBe('SPEECH_ADMISSION_UNAVAILABLE')
+        ->and($http->getRequestsCount())->toBe(0)
+        ->and($throwingMeter->settled)->toBe([])
+        ->and($throwingMeter->cancelled)->toBe(1);
+});
+
+test('speech settlement denial never persists a transcript', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-settlement@example.com', 'Password1!');
+    configureFlowGlobalSpeechProvider($fx);
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+    $meter = new FlowSpeechMeter(settlement: new UsageDecision('settlement denied'));
+    $http = new MockHttpClient([new MockResponse(json_encode([
+        'text' => 'Must not persist', 'duration' => 9,
+    ], JSON_THROW_ON_ERROR))]);
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_TOO_MANY_REQUESTS)
+        ->and($http->getRequestsCount())->toBe(1)
+        ->and($meter->settled)->toHaveCount(1)
+        ->and($meter->cancelled)->toBe(1)
+        ->and(MediaAsset::query()->find($asset->id)?->transcript)->toBeNull();
+});
 
 test('no FK config returns 503 SPEECH_PROVIDER_UNAVAILABLE instead of running an empty-key driver', function (): void {
     // Tier 5 returns null; configuredProvider() short-circuits and

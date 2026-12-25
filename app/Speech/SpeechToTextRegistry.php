@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Spora\Speech;
 
 use Closure;
+use ReflectionClass;
 use Spora\Models\SpeechProviderConfiguration;
 use Spora\Services\PrincipalService;
 use Spora\Services\SpeechProviderConfigPersistence;
 use Spora\Services\SpeechProviderConfigValidator;
+use Spora\Tools\Attributes\ToolSetting;
 
 /**
  * Discovers every plugin-contributed + core-shipped
@@ -52,7 +54,7 @@ use Spora\Services\SpeechProviderConfigValidator;
  * class stays small so it stays under the SonarCloud S1448
  * 20-method-per-class ceiling.
  */
-final readonly class SpeechToTextRegistry
+final class SpeechToTextRegistry
 {
     /**
      * Common-superset fallback MIME list when a provider class doesn't
@@ -69,6 +71,9 @@ final readonly class SpeechToTextRegistry
     ];
 
     private SpeechToTextCascadeResolver $cascade;
+    private ?bool $lastEffectiveConfigIsGlobal = null;
+    private ?int $lastEffectiveConfigPrincipalId = null;
+    private ?string $lastEffectiveModel = null;
 
     /**
      * Lazy resolver into {@see SpeechProviderConfigPersistence}.
@@ -126,11 +131,15 @@ final readonly class SpeechToTextRegistry
      */
     public function configuredProvider(?int $userId = null, ?int $agentId = null): ?SpeechToTextProviderInterface
     {
+        $this->lastEffectiveModel = null;
+        $this->lastEffectiveConfigIsGlobal = null;
+        $this->lastEffectiveConfigPrincipalId = null;
         $userId ??= 0;
         $agentId ??= 0;
 
         [$class, , $configId] = $this->cascade->resolveEffectiveClassWithSource($userId, $agentId);
-        if ($class === null) {
+        $selectedConfig = $configId === null ? null : SpeechProviderConfiguration::find($configId);
+        if ($class === null || $selectedConfig === null || $selectedConfig->provider_class !== $class) {
             return null;
         }
 
@@ -150,10 +159,12 @@ final readonly class SpeechToTextRegistry
             if ($provider::class !== $class) {
                 continue;
             }
-            if ($configId !== null) {
-                $this->bindProviderLabel($provider, $configId);
-                $this->bindProviderSettings($provider, $configId);
-            }
+            $provider->bindLabel((string) $selectedConfig->display_name);
+            $this->bindProviderSettings($provider, $selectedConfig);
+            $this->lastEffectiveConfigIsGlobal = (bool) $selectedConfig->is_global;
+            $this->lastEffectiveConfigPrincipalId = $selectedConfig->principal_id === null
+                ? null
+                : (int) $selectedConfig->principal_id;
             if (!$provider->isConfigured()) {
                 continue;
             }
@@ -162,6 +173,44 @@ final readonly class SpeechToTextRegistry
         }
 
         return null;
+    }
+
+    /** Whether the effective configuration is the installation's global row. */
+    public function effectiveConfigurationIsGlobal(): ?bool
+    {
+        return $this->lastEffectiveConfigIsGlobal;
+    }
+
+    /** The principal that owns the exact non-global configuration bound for this call. */
+    public function effectiveConfigurationPrincipalId(): ?int
+    {
+        return $this->lastEffectiveConfigPrincipalId;
+    }
+
+    /**
+     * Stable provider/model identity from the selected provider and its effective bound settings.
+     *
+     * @return array{provider: string, model: string}
+     */
+    public function meteringIdentity(SpeechToTextProviderInterface $provider): array
+    {
+        if ($provider instanceof SpeechMeteringIdentityProviderInterface) {
+            return $provider->meteringIdentity();
+        }
+
+        $model = $this->lastEffectiveModel;
+        if ($model === null || $model === '') {
+            $model = 'unknown';
+            foreach ((new ReflectionClass($provider))->getAttributes(ToolSetting::class) as $attribute) {
+                $setting = $attribute->newInstance();
+                if ($setting->key === 'model' && is_string($setting->default) && trim($setting->default) !== '') {
+                    $model = trim($setting->default);
+                    break;
+                }
+            }
+        }
+
+        return ['provider' => (new ReflectionClass($provider))->getShortName(), 'model' => $model];
     }
 
     /**
@@ -207,7 +256,7 @@ final readonly class SpeechToTextRegistry
             $resolvedConfig = $this->cascade->resolveConfigForClass($providerClass, $userId, $agentId);
 
             if ($resolvedConfig !== null) {
-                $this->bindProviderLabel($provider, (int) $resolvedConfig->id);
+                $provider->bindLabel((string) $resolvedConfig->display_name);
             }
 
             $rows[] = [
@@ -240,15 +289,6 @@ final readonly class SpeechToTextRegistry
         return self::DEFAULT_PREFERRED_AUDIO_MIMES;
     }
 
-    private function bindProviderLabel(SpeechToTextProviderInterface $provider, int $configId): void
-    {
-        $config = SpeechProviderConfiguration::find($configId);
-        if ($config === null) {
-            return;
-        }
-        $provider->bindLabel((string) $config->display_name);
-    }
-
     /**
      * Decode the resolved v2 row's `settings` blob and push it into the
      * provider via {@see SpeechToTextProviderInterface::bindSettings()}.
@@ -257,7 +297,7 @@ final readonly class SpeechToTextRegistry
      * when the registry was built without a persistence resolver
      * (unit-test / controller-less paths).
      */
-    private function bindProviderSettings(SpeechToTextProviderInterface $provider, int $configId): void
+    private function bindProviderSettings(SpeechToTextProviderInterface $provider, SpeechProviderConfiguration $config): void
     {
         if ($this->persistenceResolver === null) {
             return;
@@ -266,12 +306,9 @@ final readonly class SpeechToTextRegistry
         if (!$persistence instanceof SpeechProviderConfigPersistence) {
             return;
         }
-        $config = SpeechProviderConfiguration::find($configId);
-        if ($config === null) {
-            return;
-        }
         $rawSettings = $config->getRawOriginal('settings');
         $decoded = $persistence->decodeSettings($provider::class, $rawSettings);
+        $this->lastEffectiveModel = is_string($decoded['model'] ?? null) ? trim($decoded['model']) : null;
         $provider->bindSettings($decoded);
     }
 

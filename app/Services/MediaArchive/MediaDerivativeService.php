@@ -166,41 +166,50 @@ final class MediaDerivativeService
      */
     public static function deleteRowsWithPayloads(MediaAsset $parent, DerivativePayloadStore $payloads): bool
     {
-        $derivativeIds = MediaDerivative::query()
-            ->where('parent_id', $parent->id)
-            ->pluck('derivative_id')
-            ->all();
+        return Capsule::connection()->transaction(static function () use ($parent, $payloads): bool {
+            MediaAssetRowLock::acquire((string) $parent->id);
+            $derivativeIds = MediaDerivative::query()
+                ->where('parent_id', $parent->id)
+                ->orderBy('derivative_id')
+                ->pluck('derivative_id')
+                ->all();
 
-        if ($derivativeIds === []) {
-            return true;
-        }
-
-        $survivors = [];
-        foreach (MediaAsset::query()->whereIn('id', $derivativeIds)->get() as $derivative) {
-            // The bytes first: a row deleted while its file survives
-            // leaves the bytes on disk with nothing pointing at them.
-            if (!$payloads->remove($derivative)) {
-                $survivors[] = $derivative->id;
-                continue;
+            if ($derivativeIds === []) {
+                return true;
             }
-            $derivative->delete();
-        }
 
-        // Explicit, not left to the FK cascade: a cascade that silently does
-        // not fire (SQLite without `PRAGMA foreign_keys=ON`, a partially
-        // applied migration) is exactly what leaves the orphan row behind.
-        //
-        // A survivor's join row stays with it: the row is what tells
-        // {@see MediaArchiveService::list()} that this asset is a
-        // derivative, and a derivative whose join row is gone resurfaces
-        // as a stray top-level library asset.
-        $joins = MediaDerivative::query()->where('parent_id', $parent->id);
-        if ($survivors !== []) {
-            $joins->whereNotIn('derivative_id', $survivors);
-        }
-        $joins->delete();
+            $survivors = [];
+            foreach ($derivativeIds as $derivativeId) {
+                MediaAssetRowLock::acquire((string) $derivativeId);
+                $derivative = MediaAsset::query()->whereKey($derivativeId)->lockForUpdate()->first();
+                if ($derivative === null) {
+                    continue;
+                }
+                // The bytes first: a row deleted while its file survives
+                // leaves the bytes on disk with nothing pointing at them.
+                if (!$payloads->remove($derivative)) {
+                    $survivors[] = $derivative->id;
+                    continue;
+                }
+                $derivative->delete();
+            }
 
-        return $survivors === [];
+            // Explicit, not left to the FK cascade: a cascade that silently does
+            // not fire (SQLite without `PRAGMA foreign_keys=ON`, a partially
+            // applied migration) is exactly what leaves the orphan row behind.
+            //
+            // A survivor's join row stays with it: the row is what tells
+            // {@see MediaArchiveService::list()} that this asset is a
+            // derivative, and a derivative whose join row is gone resurfaces
+            // as a stray top-level library asset.
+            $joins = MediaDerivative::query()->where('parent_id', $parent->id);
+            if ($survivors !== []) {
+                $joins->whereNotIn('derivative_id', $survivors);
+            }
+            $joins->delete();
+
+            return $survivors === [];
+        });
     }
 
     /**

@@ -114,6 +114,7 @@ use Spora\Http\UserPictureController;
 use Spora\Http\UserPreferenceController;
 use Spora\Http\UserProfileController;
 use Spora\I18n\Translator;
+use Spora\Metering\UsageMeterInterface;
 use Spora\Plugins\PluginLoader;
 use Spora\Security\CsrfTokenService;
 use Spora\Services\AgentAdmissionPolicy;
@@ -645,6 +646,18 @@ final class ContainerDefinitions
                 );
             },
 
+            SpeechTranscriber::class => static fn(ContainerInterface $c): SpeechTranscriber => new SpeechTranscriber(
+                $c->get(SpeechToTextRegistry::class),
+                $c->get(MediaAssetReader::class),
+                $c->get(MediaArchiveService::class),
+                $c->get(LoggerInterface::class),
+                $c->get(UsageMeterInterface::class),
+                $c->get(MetadataExtractor::class),
+                $c->get(PrincipalService::class),
+                $c->get(AgentServiceInterface::class),
+                $c->get(PrincipalResolver::class),
+            ),
+
             MediaIngestDecoder::class => static fn(): MediaIngestDecoder => new MediaIngestDecoder(),
 
             TaskMediaCapabilityService::class => static function (ContainerInterface $c): TaskMediaCapabilityService {
@@ -825,7 +838,6 @@ final class ContainerDefinitions
                         : null,
                 );
             },
-
             'app_apps' => [
                 PluginsApp::class,
             ],

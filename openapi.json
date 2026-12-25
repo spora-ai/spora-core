@@ -7,7 +7,7 @@
             "name": "Spora",
             "url": "https://spora-ai.com"
         },
-        "version": "0.36.0-3-g45891a6c"
+        "version": "0.41.0"
     },
     "servers": [
         {
@@ -3449,7 +3449,7 @@
                                         "nullable": true
                                     },
                                     "agent_id": {
-                                        "description": "Optional agent id (must be owned by the caller). Accepted for backwards compatibility — the controller validates ownership but the speech cascade no longer threads agent_id into settings lookup, so per-agent STT overrides are out of scope.",
+                                        "description": "Optional agent id (must be visible to the caller). Omitted, null and zero use the caller-scoped provider settings.",
                                         "type": "integer",
                                         "nullable": true
                                     }
@@ -3465,6 +3465,12 @@
                     "422": {
                         "description": "INVALID_AUDIO or validation error"
                     },
+                    "429": {
+                        "description": "USAGE_LIMIT_EXCEEDED. A limit can be reached at admission or settlement. Do not retry automatically."
+                    },
+                    "500": {
+                        "description": "SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically."
+                    },
                     "404": {
                         "description": "MEDIA_NOT_FOUND"
                     },
@@ -3472,7 +3478,7 @@
                         "description": "SPEECH_PROVIDER_FAILED"
                     },
                     "503": {
-                        "description": "SPEECH_PROVIDER_UNAVAILABLE"
+                        "description": "SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. Admission errors occur before the provider call."
                     }
                 },
                 "security": [
@@ -4491,11 +4497,17 @@
                     "422": {
                         "description": "INVALID_AUDIO or validation error"
                     },
+                    "429": {
+                        "description": "USAGE_LIMIT_EXCEEDED. A limit can be reached at admission or settlement. Do not retry automatically."
+                    },
+                    "500": {
+                        "description": "SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically."
+                    },
                     "502": {
                         "description": "SPEECH_PROVIDER_FAILED"
                     },
                     "503": {
-                        "description": "SPEECH_PROVIDER_UNAVAILABLE"
+                        "description": "SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. Admission errors occur before the provider call."
                     }
                 },
                 "security": [
@@ -4568,7 +4580,41 @@
                 },
                 "responses": {
                     "202": {
-                        "description": "The transcript was queued as a message."
+                        "description": "The transcript was queued as a message. For a new chat with callback_url, callback_status is recorded or record_failed.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "required": [
+                                        "data"
+                                    ],
+                                    "properties": {
+                                        "data": {
+                                            "required": [
+                                                "chat",
+                                                "transcription"
+                                            ],
+                                            "properties": {
+                                                "chat": {
+                                                    "type": "object"
+                                                },
+                                                "transcription": {
+                                                    "type": "object"
+                                                },
+                                                "callback_status": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                        "recorded",
+                                                        "record_failed"
+                                                    ]
+                                                }
+                                            },
+                                            "type": "object"
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
                     },
                     "404": {
                         "description": "No such chat or media on this agent."
@@ -4579,11 +4625,17 @@
                     "422": {
                         "description": "INVALID_AUDIO or validation error"
                     },
+                    "429": {
+                        "description": "USAGE_LIMIT_EXCEEDED. A limit can be reached at admission or settlement. Do not retry automatically."
+                    },
+                    "500": {
+                        "description": "SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically."
+                    },
                     "502": {
                         "description": "SPEECH_PROVIDER_FAILED"
                     },
                     "503": {
-                        "description": "SPEECH_PROVIDER_UNAVAILABLE"
+                        "description": "SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. Admission errors occur before the provider call."
                     }
                 },
                 "security": [
