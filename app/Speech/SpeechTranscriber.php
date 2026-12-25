@@ -159,15 +159,9 @@ final class SpeechTranscriber
             throw SpeechTranscribeException::usageLimit($decision->reason);
         }
 
-        $this->assertPostPreflightAgentStable(
-            $call['agent_id'],
-            $ownerUserId,
-            $userId,
-            $call['agent_principal_id'],
-            $call['context'],
-            $authorization,
-        );
+        $this->assertAgentStableOrCancelReservation($call, $ownerUserId, $userId, $authorization);
         $result = $this->callMeteredProvider($call, $language, $userId);
+        $this->assertAgentStableOrCancelReservation($call, $ownerUserId, $userId, $authorization);
         $this->settleMeteredCall($call, $result, $mediaId, $language);
 
         return $result;
@@ -327,26 +321,25 @@ final class SpeechTranscriber
                 || $currentPrincipalId !== $authorization->principalId
                 || $this->principalResolver?->ownerUserId($currentPrincipalId) !== $authorization->ownerUserId);
         if ($authorizationChanged || ($agentId > 0 && $currentPrincipalId !== $expectedPrincipalId)) {
-            throw SpeechTranscribeException::providerUnavailable('Agent ownership changed during speech transcription admission.');
+            throw SpeechTranscribeException::providerUnavailable('Agent authorization changed during speech transcription.');
         }
     }
 
-    private function assertPostPreflightAgentStable(
-        int $agentId,
+    /** @param array{agent_id: int, agent_principal_id: ?int, context: MeteringContext} $call */
+    private function assertAgentStableOrCancelReservation(
+        array $call,
         ?int $ownerUserId,
         int $userId,
-        ?int $expectedPrincipalId,
-        MeteringContext $context,
         ?SpeechAuthorizationSnapshot $authorization,
     ): void {
         try {
-            $this->assertAgentPrincipalStable($agentId, $ownerUserId, $userId, $expectedPrincipalId, $authorization);
+            $this->assertAgentPrincipalStable($call['agent_id'], $ownerUserId, $userId, $call['agent_principal_id'], $authorization);
         } catch (SpeechTranscribeException $e) {
-            $this->metering->cancelReservation($context);
+            $this->metering->cancelReservation($call['context']);
             throw $e;
         } catch (Throwable) {
-            $this->metering->cancelReservation($context);
-            throw SpeechTranscribeException::providerUnavailable('Agent authorization could not be verified before transcription.');
+            $this->metering->cancelReservation($call['context']);
+            throw SpeechTranscribeException::providerUnavailable('Agent authorization could not be verified during speech transcription.');
         }
     }
 

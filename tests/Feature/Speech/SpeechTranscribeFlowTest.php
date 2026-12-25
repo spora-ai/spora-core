@@ -733,6 +733,43 @@ test('metered transcription cancels admission if agent ownership changes before 
         ->and($meter->settled)->toBe([]);
 });
 
+test('metered transcription cancels admission if agent ownership changes during provider dispatch', function (): void {
+    $fx = buildFlowFixtures();
+    $userId = bootAuth($fx['auth'], 'metered-agent-provider-transfer@example.com', 'Password1!');
+    $userPrincipalId = (int) $fx['principalService']->ensureUserPrincipal($userId)->id;
+    $group = (new GroupService($fx['principalService']))->createGroup($userId, 'Provider-time transfer group');
+    $groupPrincipalId = (int) Capsule::table('principals')->where('type', Principal::TYPE_GROUP)
+        ->where('group_id', $group->id)->value('id');
+    $agent = $fx['agentService']->createAgent($userId, ['name' => 'Provider-time transfer agent'], $userPrincipalId);
+    configureFlowGlobalSpeechProvider($fx);
+    $meter = new FlowSpeechMeter();
+    $http = new MockHttpClient(static function () use ($agent, $groupPrincipalId): MockResponse {
+        Capsule::table('agents')->where('id', $agent->id)->update(['principal_id' => $groupPrincipalId]);
+        return new MockResponse(json_encode(['text' => 'Must not persist'], JSON_THROW_ON_ERROR));
+    });
+    $controller = buildFlowControllerWithSpeechPersistence(
+        $fx['auth'],
+        $fx['principalService'],
+        $fx['toolConfig'],
+        $http,
+        $fx['agentService'],
+        $fx['mediaArchive'],
+        $fx['reader'],
+        $fx['security'],
+        $meter,
+    );
+    $asset = ingestSpeechAsset($fx['mediaArchive'], $userId);
+
+    $response = $controller->transcribe(jsonPost(['media_id' => $asset->id, 'agent_id' => (int) $agent->id]));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_SERVICE_UNAVAILABLE)
+        ->and($http->getRequestsCount())->toBe(1)
+        ->and($meter->evaluated[0][0]->principalId)->toBe($userPrincipalId)
+        ->and($meter->settled)->toBe([])
+        ->and($meter->cancelled)->toBe(1)
+        ->and(MediaAsset::query()->find($asset->id)?->transcript)->toBeNull();
+});
+
 test('metered transcription cancels admission when post-preflight authorization lookup throws', function (): void {
     $fx = buildFlowFixtures();
     $userId = bootAuth($fx['auth'], 'metered-agent-auth-error@example.com', 'Password1!');

@@ -93,7 +93,7 @@ final class AgentApiSpeechController
             new OA\Response(response: 429, description: 'USAGE_LIMIT_EXCEEDED'),
             new OA\Response(response: 500, description: 'SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically.'),
             new OA\Response(response: 502, description: 'SPEECH_PROVIDER_FAILED'),
-            new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. The provider was not called.'),
+            new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. Admission errors occur before the provider call.'),
         ],
     )]
     public function transcribe(Request $request): JsonResponse
@@ -202,7 +202,7 @@ final class AgentApiSpeechController
             new OA\Response(response: 429, description: 'USAGE_LIMIT_EXCEEDED'),
             new OA\Response(response: 500, description: 'SPEECH_SETTLEMENT_FAILED — provider completed but usage settlement or transcript storage failed; do not retry automatically.'),
             new OA\Response(response: 502, description: 'SPEECH_PROVIDER_FAILED'),
-            new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. The provider was not called.'),
+            new OA\Response(response: 503, description: 'SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. Admission errors occur before the provider call.'),
         ],
     )]
     public function transcribeAndSend(Request $request): JsonResponse

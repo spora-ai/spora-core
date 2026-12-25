@@ -3245,7 +3245,7 @@
                         "description": "SPEECH_PROVIDER_FAILED"
                     },
                     "503": {
-                        "description": "SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. The provider was not called."
+                        "description": "SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. Admission errors occur before the provider call."
                     }
                 },
                 "security": [
@@ -4274,7 +4274,7 @@
                         "description": "SPEECH_PROVIDER_FAILED"
                     },
                     "503": {
-                        "description": "SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. The provider was not called."
+                        "description": "SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. Admission errors occur before the provider call."
                     }
                 },
                 "security": [
@@ -4402,7 +4402,7 @@
                         "description": "SPEECH_PROVIDER_FAILED"
                     },
                     "503": {
-                        "description": "SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. The provider was not called."
+                        "description": "SPEECH_PROVIDER_UNAVAILABLE or SPEECH_ADMISSION_UNAVAILABLE. Admission errors occur before the provider call."
                     }
                 },
                 "security": [
