@@ -32,7 +32,7 @@ See [spora-ai/spora](https://github.com/spora-ai/spora) for full setup, Docker d
 
 Deploy matching Core and Frontend builds and run `bin/spora spora:install` to apply the invitation migration. Verify password and authenticator login before users enroll. Invitation links are valid for seven days and should be delivered privately by the issuing administrator. The recipient sets their password when redeeming the link.
 
-Administrator-created accounts assigned to groups that require email verification use best-effort delivery after group membership is saved. If delivery fails or the response is interrupted, the account may already exist. Check the user list and use the verification resend endpoint (`POST /api/v1/auth/verification/resend`) when needed.
+Administrator-created accounts that require email verification use best-effort delivery after the account and any group memberships are saved. If delivery fails or the response is interrupted, the account may already exist. Check the user list and use the verification resend endpoint (`POST /api/v1/auth/verification/resend`) when needed.
 
 Keep a Core build that supports the second-factor login endpoints available for every enrolled account. A downgrade to a build without those endpoints requires enrolled users to deactivate two-factor authentication from their account settings beforehand. If a downgrade has already interrupted sign-in, restore a compatible Core and Frontend to regain access to those accounts. A migration rollback removes pending invitations, so issue new links after restoring the feature.
 

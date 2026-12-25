@@ -128,14 +128,14 @@ final class UserController
     {
         $groupIds = array_values(array_unique($body['group_ids'] ?? []));
         try {
-            $result = ($body['verified'] ?? false) || $groupIds !== []
-                ? (new AdminUserProvisioning($this->authService, $this->groupService))->register(
-                    $body['email'],
-                    $body['password'],
-                    $body['verified'] ?? false,
-                    $groupIds,
-                )
-                : ['id' => $this->authService->register($body['email'], $body['password'], $body['email'])];
+            // Route every admin-created account through the same transaction and
+            // deferred-delivery path, including the default unverified case.
+            $result = (new AdminUserProvisioning($this->authService, $this->groupService))->register(
+                $body['email'],
+                $body['password'],
+                $body['verified'] ?? false,
+                $groupIds,
+            );
             return $result ?? $this->forbidden('FORBIDDEN', 'Admin access required.');
         } catch (EmailTakenException) {
             return $this->error('EMAIL_TAKEN', 'A user with that email address already exists.', Response::HTTP_CONFLICT);

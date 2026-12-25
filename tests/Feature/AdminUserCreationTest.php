@@ -209,6 +209,38 @@ test('verification bypass sends no verification mail and missing groups are chec
     expect($response->getStatusCode())->toBe(201)->and($mailer->verificationCount)->toBe(1);
 });
 
+test('default admin creation defers verification delivery and reports failed delivery', function (): void {
+    adminCreationAdmin();
+    $container = (new Kernel($this->paths))->getContainer();
+    $auth = $container->get(AuthService::class);
+    $mailer = adminCreationMailer();
+    $auth->setSystemMailer($mailer);
+    $controller = new UserController($auth, $container->get(UserServiceInterface::class), $container->get(GroupService::class));
+
+    $success = adminCreationResponse($controller->store(jsonRequest('POST', '/api/v1/users', [
+        'email' => 'default-admin-create@example.com', 'password' => 'Password123!',
+    ])), 201);
+    $successId = $success['data']['user']['id'];
+    expect($success['data'])->not->toHaveKey('verification_email_sent')
+        ->and($mailer->verificationCount)->toBe(1)
+        ->and((int) Capsule::table('users')->where('id', $successId)->value('verified'))->toBe(0);
+
+    $mailer->returnFalse = true;
+    $failedDelivery = adminCreationResponse($controller->store(jsonRequest('POST', '/api/v1/users', [
+        'email' => 'default-admin-false@example.com', 'password' => 'Password123!',
+    ])), 201);
+    expect($failedDelivery['data']['verification_email_sent'])->toBeFalse()
+        ->and(Capsule::table('users')->where('email', 'default-admin-false@example.com')->exists())->toBeTrue();
+
+    $mailer->returnFalse = false;
+    $mailer->fail = true;
+    $thrownDelivery = adminCreationResponse($controller->store(jsonRequest('POST', '/api/v1/users', [
+        'email' => 'default-admin-throw@example.com', 'password' => 'Password123!',
+    ])), 201);
+    expect($thrownDelivery['data']['verification_email_sent'])->toBeFalse()
+        ->and(Capsule::table('users')->where('email', 'default-admin-throw@example.com')->exists())->toBeTrue();
+});
+
 test('grouped registration delivers verification only after successful membership writes', function (): void {
     [$adminId] = adminCreationAdmin();
     if (Capsule::connection()->getDriverName() !== 'sqlite') {
