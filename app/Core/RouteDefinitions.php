@@ -54,7 +54,9 @@ use Spora\Http\TaskCompactController;
 use Spora\Http\TaskController;
 use Spora\Http\TaskTickController;
 use Spora\Http\ToolController;
+use Spora\Http\TwoFactorController;
 use Spora\Http\UserController;
+use Spora\Http\UserInvitationController;
 use Spora\Http\UserLocaleController;
 use Spora\Http\UserPictureAssetController;
 use Spora\Http\UserPictureController;
@@ -161,7 +163,13 @@ final class RouteDefinitions
     private static function registerAuthRoutes(RouteCollectorInterface $r): void
     {
         $r->addRoute('POST', '/api/v1/auth/login', [AuthController::class, 'login'], []);
+        $r->addRoute('POST', '/api/v1/auth/login/two-factor', [TwoFactorController::class, 'completeLogin'], []);
+        $r->addRoute('GET', '/api/v1/auth/two-factor', [TwoFactorController::class, 'status'], [AuthMiddleware::class]);
+        $r->addRoute('POST', '/api/v1/auth/two-factor/setup', [TwoFactorController::class, 'setup'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('POST', '/api/v1/auth/two-factor/enable', [TwoFactorController::class, 'enable'], [AuthMiddleware::class, CsrfMiddleware::class]);
+        $r->addRoute('POST', '/api/v1/auth/two-factor/disable', [TwoFactorController::class, 'disable'], [AuthMiddleware::class, CsrfMiddleware::class]);
         $r->addRoute('POST', '/api/v1/auth/register', [AuthController::class, 'register'], []);
+        $r->addRoute('POST', '/api/v1/auth/invitations/accept', [UserInvitationController::class, 'accept'], []);
         // Authenticated + CSRF: the controllers dereference the current user, so
         // AuthMiddleware must run before CsrfMiddleware (CsrfMiddleware itself only
         // validates the token header and assumes a session-bearing request).
@@ -504,6 +512,7 @@ final class RouteDefinitions
     {
         $r->addRoute('GET', '/api/v1/users', [UserController::class, 'index'], [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class]);
         $r->addRoute('POST', '/api/v1/users', [UserController::class, 'store'], [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class]);
+        $r->addRoute('POST', '/api/v1/users/invitations', [UserInvitationController::class, 'issue'], [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class]);
         $r->addRoute('GET', self::ROUTE_USERS_ID, [UserController::class, 'show'], [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class]);
         $r->addRoute('PUT', self::ROUTE_USERS_ID, [UserController::class, 'update'], [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class]);
         $r->addRoute('PATCH', self::ROUTE_USERS_ID, [UserController::class, 'update'], [AuthMiddleware::class, CsrfMiddleware::class, AdminMiddleware::class]);

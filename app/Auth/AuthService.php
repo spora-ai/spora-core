@@ -8,6 +8,7 @@ use Delight\Auth\Auth;
 use Delight\Auth\EmailNotVerifiedException;
 use Delight\Auth\InvalidEmailException;
 use Delight\Auth\InvalidPasswordException;
+use Delight\Auth\SecondFactorRequiredException as DelightSecondFactorRequiredException;
 use Delight\Auth\Status;
 use Delight\Auth\TooManyRequestsException as DelightTooManyRequestsException;
 use Delight\Auth\UserAlreadyExistsException;
@@ -16,6 +17,7 @@ use Psr\Log\LoggerInterface;
 use Spora\Auth\Exceptions\AccountUnverifiedException;
 use Spora\Auth\Exceptions\EmailTakenException;
 use Spora\Auth\Exceptions\InvalidCredentialsException;
+use Spora\Auth\Exceptions\SecondFactorRequiredException;
 use Spora\Auth\Exceptions\TooManyRequestsException;
 use Spora\Models\User;
 use Spora\Services\MailerInterface;
@@ -63,6 +65,7 @@ class AuthService
      *
      * @param bool $markAsVerified when true, bypass email verification and persist `verified = 1`
      *                             in the same write — for bootstrap/system accounts.
+     * @param (callable(callable(): bool): void)|null $scheduleVerification Optional delivery scheduler.
      *
      * @throws InvalidArgumentException if the email or password is invalid
      * @throws EmailTakenException       if a user with that email already exists
@@ -72,11 +75,12 @@ class AuthService
         string $password,
         string $displayName,
         bool $markAsVerified = false,
+        ?callable $scheduleVerification = null,
     ): int {
         try {
             $verifyCallback = $markAsVerified
                 ? null
-                : $this->emailFlow->buildVerificationCallback($email);
+                : $this->emailFlow->buildVerificationCallback($email, schedule: $scheduleVerification);
 
             $userId = (int) $this->auth->register($email, $password, null, $verifyCallback);
 
@@ -110,45 +114,48 @@ class AuthService
      *
      * @throws InvalidCredentialsException  if the email or password is incorrect, or the account is suspended
      * @throws AccountUnverifiedException   if the account requires email verification
+     * @throws SecondFactorRequiredException if the login needs to be completed with a second factor
      * @throws TooManyRequestsException     if the email or IP login budget is exhausted
      */
     public function login(string $email, string $password, bool $rememberMe = false): void
     {
-        $this->refuseSuspendedAccount($email);
+        TwoFactorAuth::clearSessionState();
+        // Delight trims the email before looking it up.
+        $user = User::where('email', trim($email))->first();
+        if ($user !== null && (int) $user->status === Status::SUSPENDED) {
+            self::rejectInvalidCredentials();
+        }
 
         $rememberDuration = $rememberMe ? (int) (60 * 60 * 24 * 365.25) : null;
 
         try {
             $this->auth->login($email, $password, $rememberDuration);
         } catch (InvalidEmailException | InvalidPasswordException) {
-            throw new InvalidCredentialsException('The email address or password is incorrect.');
+            self::rejectInvalidCredentials();
         } catch (EmailNotVerifiedException) {
             throw new AccountUnverifiedException('Please verify your email address before logging in.');
+        } catch (DelightSecondFactorRequiredException $e) {
+            if ($e->hasTotpOption() && $user !== null && (int) $_SESSION[Auth::SESSION_FIELD_AWAITING_2FA_USER_ID] === $user->id) {
+                TwoFactorAuth::recordChallenge($this->auth, $user);
+                throw new SecondFactorRequiredException();
+            }
+
+            TwoFactorAuth::clearChallenge();
+            self::rejectInvalidCredentials();
         } catch (DelightTooManyRequestsException $e) {
             // delight-im passes the estimated wait in seconds as the exception code.
             throw new TooManyRequestsException((int) $e->getCode());
         }
     }
 
-    /**
-     * Refuse a suspended account.
-     *
-     * The refusal is the one a wrong password gets: a caller must not be able
-     * to tell a suspended account from an account that does not exist.
-     */
-    private function refuseSuspendedAccount(string $email): void
+    private static function rejectInvalidCredentials(): never
     {
-        // The auth library trims the address before it looks the account
-        // up, so the check has to trim it too — otherwise a leading space
-        // walks past the suspension check and the login still succeeds.
-        $user = User::where('email', trim($email))->first();
-        if ($user !== null && (int) $user->status === Status::SUSPENDED) {
-            throw new InvalidCredentialsException('The email address or password is incorrect.');
-        }
+        throw new InvalidCredentialsException('The email address or password is incorrect.');
     }
 
     public function logout(): void
     {
+        TwoFactorAuth::clearSessionState();
         $this->auth->logOut();
     }
 

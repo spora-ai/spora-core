@@ -6,9 +6,14 @@ namespace Spora\Http;
 
 use InvalidArgumentException;
 use JsonException;
+use OpenApi\Attributes as OA;
+use SensitiveParameter;
 use Spora\Auth\AuthService;
 use Spora\Auth\Exceptions\EmailTakenException;
 use Spora\Auth\UserRole;
+use Spora\Models\User;
+use Spora\Services\AdminUserProvisioning;
+use Spora\Services\GroupService;
 use Spora\Services\UserServiceInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -28,6 +33,7 @@ final class UserController
     public function __construct(
         private readonly AuthService $authService,
         private readonly UserServiceInterface $userService,
+        private readonly ?GroupService $groupService = null,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -52,6 +58,17 @@ final class UserController
         return new JsonResponse(['data' => $result], Response::HTTP_OK);
     }
 
+    #[OA\RequestBody(required: true, content: new OA\JsonContent(
+        required: ['email', 'password'],
+        properties: [
+            new OA\Property(property: 'email', type: 'string', format: 'email'),
+            new OA\Property(property: 'password', type: 'string', format: 'password'),
+            new OA\Property(property: 'verified', type: 'boolean', description: 'Mark the account verified without sending a verification email. Defaults to false.'),
+            new OA\Property(property: 'group_ids', type: 'array', items: new OA\Items(type: 'integer', minimum: 1)),
+        ],
+    ))]
+    #[OA\Response(response: 201, description: 'Account created. A failed best-effort verification delivery is reported in data.verification_email_sent as false.')]
+    #[OA\Response(response: 'default', description: 'JSON envelope: `{data: ...}` on success, `{error: {code, message}}` on error.')]
     public function store(Request $request): JsonResponse
     {
         $result = $this->registerUser($request);
@@ -60,31 +77,66 @@ final class UserController
             return $result;
         }
 
-        return new JsonResponse(
-            ['data' => $this->userService->getUser($result)],
-            Response::HTTP_CREATED,
-        );
+        $data = $this->userService->getUser($result['id']);
+        if (isset($result['verification_email_sent'])) {
+            $data['verification_email_sent'] = false;
+        }
+        return new JsonResponse(['data' => $data], Response::HTTP_CREATED);
     }
 
-    private function registerUser(Request $request): JsonResponse|int
+    /** @return array{id: int, verification_email_sent?: false}|JsonResponse */
+    private function registerUser(Request $request): array|JsonResponse
+    {
+        $body = $this->decodeCreationBody($request);
+        return match (true) {
+            $body instanceof JsonResponse => $body,
+            $this->missingFields($body, ['email', 'password']) => $this->error('VALIDATION_ERROR', 'The fields "email" and "password" are required.', Response::HTTP_UNPROCESSABLE_ENTITY),
+            !$this->validAccountFields($body) => $this->error('VALIDATION_ERROR', 'The provided account fields are invalid.', Response::HTTP_UNPROCESSABLE_ENTITY),
+            default => $this->attemptRegister($body),
+        };
+    }
+
+    /** @return array<string, mixed>|JsonResponse */
+    private function decodeCreationBody(Request $request): array|JsonResponse
     {
         try {
-            $body = $this->decodeJson($request);
+            // Preserve JSON objects inside group_ids so numeric object keys cannot
+            // be mistaken for an array of IDs.
+            $decoded = json_decode($request->getContent() ?: 'null', false, 512, JSON_THROW_ON_ERROR);
+            return is_object($decoded) ? (array) $decoded : [];
         } catch (JsonException) {
             return $this->error('INVALID_JSON', self::ERR_INVALID_JSON, Response::HTTP_BAD_REQUEST);
         }
-
-        if ($this->missingFields($body, ['email', 'password'])) {
-            return $this->error('VALIDATION_ERROR', 'The fields "email" and "password" are required.', Response::HTTP_UNPROCESSABLE_ENTITY);
-        }
-
-        return $this->attemptRegister($body);
     }
 
-    private function attemptRegister(array $body): JsonResponse|int
+    /** @param array<string, mixed> $body */
+    private function validAccountFields(#[SensitiveParameter] array $body): bool
     {
+        return is_string($body['email']) && is_string($body['password'])
+            && (!array_key_exists('verified', $body) || is_bool($body['verified']))
+            && (!array_key_exists('group_ids', $body) || (
+                is_array($body['group_ids']) && array_is_list($body['group_ids'])
+                && array_all($body['group_ids'], static fn(mixed $id): bool => is_int($id) && $id > 0)
+            ));
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array{id: int, verification_email_sent?: false}|JsonResponse
+     */
+    private function attemptRegister(#[SensitiveParameter] array $body): array|JsonResponse
+    {
+        $groupIds = array_values(array_unique($body['group_ids'] ?? []));
         try {
-            return $this->authService->register((string) $body['email'], (string) $body['password'], (string) $body['email']);
+            // Route every admin-created account through the same transaction and
+            // deferred-delivery path, including the default unverified case.
+            $result = (new AdminUserProvisioning($this->authService, $this->groupService))->register(
+                $body['email'],
+                $body['password'],
+                $body['verified'] ?? false,
+                $groupIds,
+            );
+            return $result ?? $this->forbidden('FORBIDDEN', 'Admin access required.');
         } catch (EmailTakenException) {
             return $this->error('EMAIL_TAKEN', 'A user with that email address already exists.', Response::HTTP_CONFLICT);
         } catch (InvalidArgumentException $e) {
@@ -230,7 +282,7 @@ final class UserController
 
     public function listRoles(int $id): JsonResponse
     {
-        $user = \Spora\Models\User::find($id);
+        $user = User::find($id);
 
         if ($user === null) {
             return $this->error('NOT_FOUND', self::ERR_USER_NOT_FOUND, Response::HTTP_NOT_FOUND);

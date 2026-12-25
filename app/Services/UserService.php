@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Spora\Services;
 
 use Delight\Auth\Status;
+use Illuminate\Database\Capsule\Manager as Capsule;
 use Illuminate\Support\Carbon;
 use InvalidArgumentException;
 use Spora\Auth\Exceptions\EmailTakenException;
+use Spora\Auth\TwoFactorAuth;
 use Spora\Auth\UserRole;
 use Spora\Models\Principal;
 use Spora\Models\User;
@@ -157,9 +159,15 @@ final class UserService implements UserServiceInterface
             return false;
         }
 
-        $user->delete();
+        return Capsule::connection()->transaction(static function () use ($user, $userId): bool {
+            if (!$user->delete()) {
+                return false;
+            }
 
-        return true;
+            TwoFactorAuth::deleteCredentials($userId);
+
+            return true;
+        });
     }
 
     public function grantRole(int $userId, string $role): ?array

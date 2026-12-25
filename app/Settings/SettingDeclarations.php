@@ -166,7 +166,7 @@ final class SettingDeclarations
                 type: SettingDefinition::TYPE_TOGGLE,
                 default: true,
                 section: 'access',
-                description: 'When off, only existing accounts can sign in. Turn this off if signups should be invite-only.',
+                description: 'Allow users to sign up without an administrator invitation.',
             ),
             new SettingDefinition(
                 key: 'SPORA_CONSOLE_ACCESS',

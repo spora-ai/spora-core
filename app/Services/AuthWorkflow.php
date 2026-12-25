@@ -18,6 +18,7 @@ use Spora\Auth\AuthService;
 use Spora\Auth\Exceptions\AccountUnverifiedException;
 use Spora\Auth\Exceptions\EmailTakenException;
 use Spora\Auth\Exceptions\InvalidCredentialsException;
+use Spora\Auth\Exceptions\SecondFactorRequiredException;
 use Spora\Auth\Exceptions\TooManyRequestsException;
 use Spora\Security\CsrfTokenService;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -148,11 +149,22 @@ final class AuthWorkflow
     {
         try {
             $this->authService->login((string) $body['email'], (string) $body['password'], (bool) ($body['remember_me'] ?? false));
+        } catch (SecondFactorRequiredException) {
             RateLimiter::clear($clientIp);
+            $this->csrfService->invalidate();
+
+            return new JsonResponse(['data' => ['two_factor_required' => true]], Response::HTTP_ACCEPTED, ['Cache-Control' => 'no-store']);
         } catch (InvalidCredentialsException|AccountUnverifiedException|TooManyRequestsException $e) {
             return $this->mapLoginFailure($e);
         }
 
+        RateLimiter::clear($clientIp);
+
+        return $this->buildLoginResponse((string) $body['email']);
+    }
+
+    public function buildLoginResponse(?string $fallbackEmail = null): JsonResponse
+    {
         $userId = $this->authService->currentUserId();
         if ($userId === null) {
             // The login was accepted and the session closed right after —
@@ -162,7 +174,7 @@ final class AuthWorkflow
         }
 
         $result = $this->userService->getUser($userId);
-        $userData = $result !== null ? $result['user'] : ['id' => $userId, 'email' => (string) $body['email'], 'username' => null];
+        $userData = $result['user'] ?? ['id' => $userId, 'email' => $fallbackEmail ?? $this->authService->currentUserEmail(), 'username' => null];
 
         return new JsonResponse(
             ['data' => [

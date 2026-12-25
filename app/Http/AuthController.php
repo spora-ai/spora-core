@@ -6,6 +6,7 @@ namespace Spora\Http;
 
 use InvalidArgumentException;
 use JsonException;
+use OpenApi\Attributes as OA;
 use Spora\Auth\AuthService;
 use Spora\Core\Config;
 use Spora\Core\RequestOrigin;
@@ -67,6 +68,8 @@ final class AuthController
         );
     }
 
+    #[OA\Response(response: 200, description: 'Signed in. Returns the user and a CSRF token.')]
+    #[OA\Response(response: 202, description: 'Returns data.two_factor_required=true. Keep the session cookie and submit a code to POST /api/v1/auth/login/two-factor within five minutes. Persistent login is unavailable for accounts with two-factor authentication.')]
     public function login(Request $request): JsonResponse
     {
         $clientIp = $this->getClientIp($request);

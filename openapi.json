@@ -211,11 +211,186 @@
                 "summary": "Login Auth",
                 "parameters": [],
                 "responses": {
+                    "200": {
+                        "description": "Signed in. Returns the user and a CSRF token."
+                    },
+                    "202": {
+                        "description": "Returns data.two_factor_required=true. Keep the session cookie and submit a code to POST /api/v1/auth/login/two-factor within five minutes. Persistent login is unavailable for accounts with two-factor authentication."
+                    }
+                },
+                "security": []
+            }
+        },
+        "/api/v1/auth/login/two-factor": {
+            "post": {
+                "tags": [
+                    "Auth"
+                ],
+                "summary": "CompleteLogin TwoFactor",
+                "parameters": [],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "required": [
+                                    "code"
+                                ],
+                                "properties": {
+                                    "code": {
+                                        "description": "Authenticator code or unused recovery code.",
+                                        "type": "string"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "Signed in. Returns the user and a new CSRF token."
+                    },
+                    "422": {
+                        "description": "The code is invalid or the pending login has expired."
+                    },
+                    "429": {
+                        "description": "Too many verification attempts."
+                    }
+                },
+                "security": []
+            }
+        },
+        "/api/v1/auth/two-factor": {
+            "get": {
+                "tags": [
+                    "Auth"
+                ],
+                "summary": "Status TwoFactor",
+                "parameters": [],
+                "responses": {
                     "default": {
                         "description": "JSON envelope: `{data: ...}` on success, `{error: {code, message}}` on error."
                     }
                 },
-                "security": []
+                "security": [
+                    {
+                        "cookieAuth": []
+                    }
+                ]
+            }
+        },
+        "/api/v1/auth/two-factor/setup": {
+            "post": {
+                "tags": [
+                    "Auth"
+                ],
+                "summary": "Setup TwoFactor",
+                "parameters": [],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "required": [
+                                    "password"
+                                ],
+                                "properties": {
+                                    "password": {
+                                        "type": "string",
+                                        "format": "password"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "default": {
+                        "description": "JSON envelope: `{data: ...}` on success, `{error: {code, message}}` on error."
+                    }
+                },
+                "security": [
+                    {
+                        "cookieAuth": [],
+                        "csrfToken": []
+                    }
+                ]
+            }
+        },
+        "/api/v1/auth/two-factor/enable": {
+            "post": {
+                "tags": [
+                    "Auth"
+                ],
+                "summary": "Enable TwoFactor",
+                "parameters": [],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "required": [
+                                    "code"
+                                ],
+                                "properties": {
+                                    "code": {
+                                        "description": "Current authenticator code.",
+                                        "type": "string"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "default": {
+                        "description": "JSON envelope: `{data: ...}` on success, `{error: {code, message}}` on error."
+                    }
+                },
+                "security": [
+                    {
+                        "cookieAuth": [],
+                        "csrfToken": []
+                    }
+                ]
+            }
+        },
+        "/api/v1/auth/two-factor/disable": {
+            "post": {
+                "tags": [
+                    "Auth"
+                ],
+                "summary": "Disable TwoFactor",
+                "parameters": [],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "required": [
+                                    "password"
+                                ],
+                                "properties": {
+                                    "password": {
+                                        "type": "string",
+                                        "format": "password"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "default": {
+                        "description": "JSON envelope: `{data: ...}` on success, `{error: {code, message}}` on error."
+                    }
+                },
+                "security": [
+                    {
+                        "cookieAuth": [],
+                        "csrfToken": []
+                    }
+                ]
             }
         },
         "/api/v1/auth/register": {
@@ -228,6 +403,64 @@
                 "responses": {
                     "default": {
                         "description": "JSON envelope: `{data: ...}` on success, `{error: {code, message}}` on error."
+                    }
+                },
+                "security": []
+            }
+        },
+        "/api/v1/auth/invitations/accept": {
+            "post": {
+                "tags": [
+                    "Auth"
+                ],
+                "summary": "Accept UserInvitation",
+                "parameters": [],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "required": [
+                                    "token",
+                                    "display_name",
+                                    "password",
+                                    "confirm_password"
+                                ],
+                                "properties": {
+                                    "token": {
+                                        "type": "string",
+                                        "pattern": "^[0-9a-f]{64}$"
+                                    },
+                                    "display_name": {
+                                        "type": "string",
+                                        "maxLength": 100
+                                    },
+                                    "password": {
+                                        "type": "string",
+                                        "format": "password",
+                                        "maxLength": 2048,
+                                        "minLength": 8
+                                    },
+                                    "confirm_password": {
+                                        "type": "string",
+                                        "format": "password",
+                                        "maxLength": 2048,
+                                        "minLength": 8
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Creates the invited account, consumes the token, and returns data.user. Sign in through the usual login endpoint."
+                    },
+                    "422": {
+                        "description": "The token is invalid or expired, or an account field failed validation."
+                    },
+                    "429": {
+                        "description": "Too many attempts."
                     }
                 },
                 "security": []
@@ -7415,9 +7648,91 @@
                 ],
                 "summary": "Store User",
                 "parameters": [],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "required": [
+                                    "email",
+                                    "password"
+                                ],
+                                "properties": {
+                                    "email": {
+                                        "type": "string",
+                                        "format": "email"
+                                    },
+                                    "password": {
+                                        "type": "string",
+                                        "format": "password"
+                                    },
+                                    "verified": {
+                                        "description": "Mark the account verified without sending a verification email. Defaults to false.",
+                                        "type": "boolean"
+                                    },
+                                    "group_ids": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "integer",
+                                            "minimum": 1
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
                 "responses": {
+                    "201": {
+                        "description": "Account created. A failed best-effort verification delivery is reported in data.verification_email_sent as false."
+                    },
                     "default": {
                         "description": "JSON envelope: `{data: ...}` on success, `{error: {code, message}}` on error."
+                    }
+                },
+                "security": [
+                    {
+                        "cookieAuth": [],
+                        "csrfToken": []
+                    }
+                ]
+            }
+        },
+        "/api/v1/users/invitations": {
+            "post": {
+                "tags": [
+                    "Users"
+                ],
+                "summary": "Issue UserInvitation",
+                "parameters": [],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "required": [
+                                    "email"
+                                ],
+                                "properties": {
+                                    "email": {
+                                        "type": "string",
+                                        "format": "email",
+                                        "maxLength": 249
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Returns data.token and data.expires_at. The token can be copied into an invitation URL once. Any previous invitation for the address is replaced."
+                    },
+                    "403": {
+                        "description": "An active administrator session and a valid CSRF token are required."
+                    },
+                    "409": {
+                        "description": "The email address already belongs to an account."
                     }
                 },
                 "security": [
