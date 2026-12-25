@@ -146,7 +146,7 @@ final class MediaArchiveRetention
      *
      * So this walks the ids and calls the same cascade
      * {@see MediaDerivativeService::deleteWithDerivatives()} uses, which
-     * unlinks each derivative's payload before dropping the row — plus the
+     * stages each derivative's payload before dropping the row, plus the
      * swept row's own payload, which that cascade never touches.
      *
      * @param  list<string> $ids
@@ -160,7 +160,7 @@ final class MediaArchiveRetention
 
         $deleted = 0;
         foreach ($ids as $id) {
-            $wasDeleted = Capsule::connection()->transaction(
+            $wasDeleted = MediaArchiveDeletion::transaction(
                 static fn(): bool => self::purgeTempRow($id, $payloads),
             );
             $deleted += (int) $wasDeleted;
@@ -184,7 +184,7 @@ final class MediaArchiveRetention
             // can otherwise make a derivative row disappear before its parent
             // cascade has a chance to remove the derivative file.
             $derivativesFreed = MediaDerivativeService::deleteRowsWithPayloads($asset, $payloads);
-            $parentFreed = $derivativesFreed && $payloads->remove($asset);
+            $parentFreed = $derivativesFreed && MediaArchiveDeletion::stage($payloads->pathFor($asset));
             if ($parentFreed) {
                 $asset->delete();
                 $deleted = true;

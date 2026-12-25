@@ -6,6 +6,7 @@ namespace Tests\Unit\Console;
 
 use Closure;
 use FilesystemIterator;
+use Illuminate\Database\Capsule\Manager as Capsule;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
@@ -16,6 +17,7 @@ use Spora\Models\MediaAsset;
 use Spora\Services\AutoAssetStore;
 use Spora\Services\DataUrlAssetStore;
 use Spora\Services\LocalAssetStore;
+use Spora\Services\MediaArchive\MediaArchiveDeletion;
 use Spora\Services\MediaArchive\MediaIngestRequest;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -110,8 +112,10 @@ it('prints success and deletes nothing when the archive is empty', function (): 
     }
 });
 
-it('keeps rows whose on-disk asset is present and counts them as kept', function (): void {
+it('keeps rows whose on-disk payload is present or staged for deletion', function (bool $stage): void {
     [$tester, $restore, $tmp, $paths] = makeGcCommandTester();
+    $connection = Capsule::connection();
+    $connection->beginTransaction();
     try {
         // Force a local-mode row whose asset_url points at a real file we
         // place in the assets dir the command will scan.
@@ -125,7 +129,12 @@ it('keeps rows whose on-disk asset is present and counts them as kept', function
 
         $assetsDir = $tmp . '/assets';
         @mkdir($assetsDir, 0755, recursive: true);
-        file_put_contents($assetsDir . '/keep-token.png', 'png-bytes');
+        $path = $assetsDir . '/keep-token.png';
+        file_put_contents($path, 'png-bytes');
+        if ($stage) {
+            expect(MediaArchiveDeletion::stage($path))->toBeTrue()
+                ->and(is_file($path))->toBeFalse();
+        }
 
         $tester->execute(['--max-age-days' => '0']);
 
@@ -134,9 +143,10 @@ it('keeps rows whose on-disk asset is present and counts them as kept', function
         expect($tester->getDisplay())->toContain('1 kept');
         expect(MediaAsset::query()->count())->toBe(1);
     } finally {
+        $connection->rollBack();
         $restore();
     }
-});
+})->with(['present' => false, 'staged' => true]);
 
 it('deletes a row whose on-disk asset is missing', function (): void {
     [$tester, $restore] = makeGcCommandTester();

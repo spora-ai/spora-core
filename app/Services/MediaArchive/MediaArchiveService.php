@@ -320,7 +320,7 @@ final class MediaArchiveService
      */
     public function delete(string $id): void
     {
-        $freed = Capsule::connection()->transaction(function () use ($id): bool {
+        $freed = MediaArchiveDeletion::transaction(function () use ($id): bool {
             MediaAssetRowLock::acquire($id);
             $asset = MediaAsset::query()->whereKey($id)->lockForUpdate()->first();
             if ($asset === null) {
@@ -340,10 +340,10 @@ final class MediaArchiveService
                 // A `local` row's file sits on disk with no other row pointing
                 // at it once the row goes, so it has to go with the row —
                 // otherwise the archive keeps the bytes of an asset the
-                // operator deleted, for ever. `remove()` is a no-op for a
+                // operator deleted, for ever. Staging is a no-op for a
                 // `data_url` row (the bytes live in the column the row delete
                 // drops) and for an `external` one (no Spora-side file at all).
-                $parentFreed = $this->payloads->remove($asset);
+                $parentFreed = MediaArchiveDeletion::stage($this->payloads->pathFor($asset));
             }
 
             if (!$derivativesFreed || !$parentFreed) {

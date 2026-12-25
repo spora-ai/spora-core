@@ -6,6 +6,7 @@ namespace Spora\Console\Commands;
 
 use Spora\Core\Paths;
 use Spora\Models\MediaAsset;
+use Spora\Services\MediaArchive\MediaArchiveDeletion;
 use Spora\Services\MediaArchive\MediaArchiveService;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -224,6 +225,6 @@ final class MediaArchiveGcCommand extends AbstractGcCommand
         if ($filename === '' || $filename === '/' || $filename === '.') {
             return true;
         }
-        return is_file($assetsDir . '/' . $filename);
+        return !MediaArchiveDeletion::isMissing($assetsDir . '/' . $filename);
     }
 }

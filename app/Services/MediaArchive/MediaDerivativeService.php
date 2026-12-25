@@ -134,7 +134,7 @@ final class MediaDerivativeService
      * join row, and its on-disk payload — before the parent itself goes
      * away.
      *
-     * @return bool False when a derivative's bytes survived the unlink.
+     * @return bool False when a derivative's payload could not be staged for deletion.
      *              The row of such a derivative stays, so the bytes keep
      *              a row pointing at them and a retry can free them.
      */
@@ -162,11 +162,11 @@ final class MediaDerivativeService
      * opportunistic sweep that runs off raw row ids, with no
      * `MediaDerivativeService` in scope and no reason to construct one.
      *
-     * @return bool False when a derivative's bytes survived the unlink.
+     * @return bool False when a derivative's payload could not be staged for deletion.
      */
     public static function deleteRowsWithPayloads(MediaAsset $parent, DerivativePayloadStore $payloads): bool
     {
-        return Capsule::connection()->transaction(static function () use ($parent, $payloads): bool {
+        return MediaArchiveDeletion::transaction(static function () use ($parent, $payloads): bool {
             MediaAssetRowLock::acquire((string) $parent->id);
             $derivativeIds = MediaDerivative::query()
                 ->where('parent_id', $parent->id)
@@ -185,9 +185,9 @@ final class MediaDerivativeService
                 if ($derivative === null) {
                     continue;
                 }
-                // The bytes first: a row deleted while its file survives
-                // leaves the bytes on disk with nothing pointing at them.
-                if (!$payloads->remove($derivative)) {
+                // Stage before dropping the row, so a failed move keeps
+                // the row and a later database rollback restores the file.
+                if (!MediaArchiveDeletion::stage($payloads->pathFor($derivative))) {
                     $survivors[] = $derivative->id;
                     continue;
                 }
