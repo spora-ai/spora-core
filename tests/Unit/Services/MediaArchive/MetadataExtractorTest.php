@@ -99,6 +99,35 @@ describe('MetadataExtractor::extractImageMeta', function (): void {
 });
 
 describe('MetadataExtractor::extractAudioVideoMeta', function (): void {
+    it('waits for normal ffprobe exit and bounds a child that closes pipes then ignores TERM', function (): void {
+        $probe = new AudioVideoDurationProbe(new NullLogger(), false);
+        $wait = (new ReflectionClass($probe))->getMethod('waitForProcess')->getClosure($probe);
+
+        $normal = proc_open([PHP_BINARY, '-r', 'exit(7);'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $normalPipes);
+        if (!is_resource($normal)) {
+            $this->markTestSkipped('proc_open unavailable on this platform');
+        }
+        foreach ($normalPipes as $pipe) {
+            fclose($pipe);
+        }
+        expect($wait($normal, microtime(true) + 1.0))->toBe(7);
+
+        $stubborn = proc_open(
+            ['/bin/sh', '-c', 'exec >/dev/null 2>&1; trap "" TERM; while :; do :; done'],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $stubbornPipes,
+        );
+        if (!is_resource($stubborn)) {
+            $this->markTestSkipped('proc_open unavailable on this platform');
+        }
+        foreach ($stubbornPipes as $pipe) {
+            fclose($pipe);
+        }
+        $start = microtime(true);
+        expect($wait($stubborn, $start + 0.05))->toBeNull()
+            ->and(microtime(true) - $start)->toBeLessThan(0.5);
+    });
+
     it('uses the audio packet timeline when ffprobe has no finite format or stream duration', function (): void {
         $bin = sys_get_temp_dir() . '/spora-fake-ffprobe-packets-' . bin2hex(random_bytes(4));
         file_put_contents($bin, "#!/bin/sh\nprintf '0.000000,0.000000,0.020000\\n0.020000,0.020000,0.020000\\n'\n");

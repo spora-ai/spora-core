@@ -17,6 +17,7 @@ final class AudioVideoDurationProbe
     private const FFPROBE_TIMEOUT_SECONDS = 5.0;
     private const FFPROBE_OUTPUT_LIMIT_BYTES = 8_388_608;
     private const STDERR_CHUNK_BYTES = 8_192;
+    private const PROCESS_KILL_GRACE_SECONDS = 0.1;
 
     private ?bool $ffprobePathChecked = null;
     private ?string $ffprobePath = null;
@@ -94,7 +95,7 @@ final class AudioVideoDurationProbe
         $duration = null;
         if ($handle !== null) {
             $stdout = $this->drainFfprobePipes($handle, $deadline);
-            $exit = proc_close($handle['proc']);
+            $exit = $this->waitForProcess($handle['proc'], $deadline);
             $duration = $this->parser->probeDuration($stdout, $exit, strlen($bytes), $preferAudioDuration);
         }
 
@@ -152,6 +153,34 @@ final class AudioVideoDurationProbe
         }
 
         return $stdoutBuffer;
+    }
+
+    /** Wait only until the shared analysis deadline, then force-stop the owned child. */
+    private function waitForProcess($proc, float $deadline): ?int
+    {
+        $exitCode = null;
+        while (microtime(true) < $deadline) {
+            $status = proc_get_status($proc);
+            if (!$status['running']) {
+                $exitCode = $status['exitcode'];
+                proc_close($proc);
+                return $exitCode >= 0 ? $exitCode : null;
+            }
+            usleep(1_000);
+        }
+
+        proc_terminate($proc, 9);
+        $killDeadline = microtime(true) + self::PROCESS_KILL_GRACE_SECONDS;
+        while (microtime(true) < $killDeadline) {
+            if (!proc_get_status($proc)['running']) {
+                proc_close($proc);
+                return null;
+            }
+            usleep(1_000);
+        }
+
+        // Avoid proc_close while PHP still reports the child as running: it can block.
+        return null;
     }
 
     /** @param resource $stdout @param resource $stderr */
@@ -227,7 +256,7 @@ final class AudioVideoDurationProbe
             if (is_resource($proc)) {
                 fclose($pipes[0]);
                 $stdout = $this->drainFfprobePipes(['proc' => $proc, 'pipes' => $pipes], $deadline);
-                $exit = proc_close($proc);
+                $exit = $this->waitForProcess($proc, $deadline);
                 if ($exit === 0 && $stdout !== null) {
                     $duration = $this->parser->packetTimelineDuration($stdout);
                 }
