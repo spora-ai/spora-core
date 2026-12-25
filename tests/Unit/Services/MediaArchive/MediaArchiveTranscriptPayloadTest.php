@@ -92,7 +92,10 @@ test('parent deletion commits successful derivative removals when a sibling unli
         ]);
         $path = $payloads->pathFor($asset);
         expect($path)->not->toBeNull();
-        mkdir(dirname($path), 0755, true);
+        $directory = dirname($path);
+        if (!is_dir($directory)) {
+            mkdir($directory, 0755, true);
+        }
         file_put_contents($path, 'bytes for ' . $filename);
         return $asset;
     };
