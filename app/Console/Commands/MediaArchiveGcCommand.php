@@ -6,8 +6,10 @@ namespace Spora\Console\Commands;
 
 use Spora\Core\Paths;
 use Spora\Models\MediaAsset;
+use Spora\Services\MediaArchive\DerivativePayloadStore;
 use Spora\Services\MediaArchive\MediaArchiveDeletion;
 use Spora\Services\MediaArchive\MediaArchiveService;
+use Spora\Services\MediaArchive\MediaAssetRowLock;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -123,6 +125,7 @@ final class MediaArchiveGcCommand extends AbstractGcCommand
     private function runOrphanSweep(SymfonyStyle $io, int $maxAgeDays, bool $dryRun): int
     {
         $assetsDir = $this->paths->storage('assets');
+        $payloads = new DerivativePayloadStore($this->paths->base());
         $cutoff = \Illuminate\Support\Carbon::now()->subDays($maxAgeDays);
 
         $query = MediaAsset::query()
@@ -134,7 +137,7 @@ final class MediaArchiveGcCommand extends AbstractGcCommand
         $errors  = 0;
 
         foreach ($query->cursor() as $asset) {
-            if ($this->isAssetOnDisk($assetsDir, $asset->asset_url)) {
+            if ($this->isAssetOnDisk($assetsDir, $asset, $payloads)) {
                 $kept++;
                 continue;
             }
@@ -146,7 +149,15 @@ final class MediaArchiveGcCommand extends AbstractGcCommand
             }
 
             try {
-                $this->service->delete($asset->id);
+                $wasDeleted = $this->deleteOrphanIfStillMissing(
+                    (string) $asset->id,
+                    $assetsDir,
+                    $payloads,
+                );
+                if (!$wasDeleted) {
+                    $kept++;
+                    continue;
+                }
                 $deleted++;
             } catch (Throwable $e) {
                 $io->warning(sprintf('Failed to delete %s: %s', $asset->id, $e->getMessage()));
@@ -209,14 +220,44 @@ final class MediaArchiveGcCommand extends AbstractGcCommand
         return $errors === 0 ? Command::SUCCESS : Command::FAILURE;
     }
 
-    /**
-     * Local-mode URLs look like `/api/v1/assets/<token>.<ext>` — the
-     * filename on disk is the last path segment. Anything else (data URL,
-     * external CDN URL) is reported as "present" so we don't accidentally
-     * try to stat a data: URI.
-     */
-    private function isAssetOnDisk(string $assetsDir, string $assetUrl): bool
+    private function deleteOrphanIfStillMissing(
+        string $assetId,
+        string $assetsDir,
+        DerivativePayloadStore $payloads,
+    ): bool {
+        return MediaArchiveDeletion::transaction(function () use ($assetId, $assetsDir, $payloads): bool {
+            MediaAssetRowLock::acquire($assetId);
+            $asset = MediaAsset::query()
+                ->whereKey($assetId)
+                ->lockForUpdate()
+                ->first(['id', 'storage_mode', 'asset_url', 'asset_token', 'mime_type', 'filename']);
+            if ($asset === null || $asset->storage_mode !== 'local') {
+                return false;
+            }
+            if ($this->isAssetOnDisk($assetsDir, $asset, $payloads)) {
+                return false;
+            }
+            $this->service->delete($assetId);
+
+            return true;
+        });
+    }
+
+    private function isAssetOnDisk(string $assetsDir, MediaAsset $asset, DerivativePayloadStore $payloads): bool
     {
+        $path = $payloads->pathFor($asset);
+        if ($path !== null) {
+            return !MediaArchiveDeletion::isMissing($path);
+        }
+
+        return $this->legacyAssetIsOnDisk($assetsDir, (string) $asset->asset_url);
+    }
+
+    private function legacyAssetIsOnDisk(string $assetsDir, string $assetUrl): bool
+    {
+        // Legacy local-mode URLs look like `/api/v1/assets/<token>.<ext>`.
+        // Anything else is reported as present so data URLs and external
+        // URLs are never treated as local files.
         $path = parse_url($assetUrl, PHP_URL_PATH);
         if (!is_string($path) || $path === '' || str_starts_with($path, 'data:')) {
             return true;

@@ -658,16 +658,33 @@ final class MediaDerivativeService
      */
     private function refresh(MediaAsset $existing, DerivativeOutput $output): MediaAsset
     {
-        $existing->mime_type = $output->mime;
-        $existing->media_type = MediaType::fromMime($output->mime)->value;
-        $existing->byte_size = strlen($output->bytes);
-        $existing->width = $output->width;
-        $existing->height = $output->height;
-        $existing->duration_seconds = $output->durationSeconds;
-        $existing->updated_at = Carbon::now();
-        $this->rewriteStoredBytes($existing, $output->bytes);
-        $existing->save();
-        return $existing;
+        return Capsule::connection()->transaction(function () use ($existing, $output): MediaAsset {
+            $id = (string) $existing->id;
+            MediaAssetRowLock::acquire($id);
+            $locked = MediaAsset::query()->whereKey($id)->lockForUpdate()->first();
+            if ($locked === null) {
+                throw new MediaArchiveException('Cannot refresh a derivative that no longer exists.');
+            }
+
+            if ($locked->storage_mode === 'local') {
+                $path = $this->payloads->pathFor($locked);
+                if ($path !== null && MediaArchiveDeletion::hasPendingStage($path)) {
+                    throw new MediaArchiveException('Cannot refresh a derivative while its payload is staged for deletion.');
+                }
+            }
+
+            $locked->mime_type = $output->mime;
+            $locked->media_type = MediaType::fromMime($output->mime)->value;
+            $locked->byte_size = strlen($output->bytes);
+            $locked->width = $output->width;
+            $locked->height = $output->height;
+            $locked->duration_seconds = $output->durationSeconds;
+            $locked->updated_at = Carbon::now();
+            $this->rewriteStoredBytes($locked, $output->bytes);
+            $locked->save();
+
+            return $locked;
+        });
     }
 
     /**

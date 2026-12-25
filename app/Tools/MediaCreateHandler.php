@@ -195,9 +195,9 @@ final readonly class MediaCreateHandler
         // is unlinked, not just its row dropped, so a rejected call leaves
         // nothing behind on disk.
         //
-        // A discard that cannot free the bytes throws, and the row stays:
-        // reporting a clean rejection while the row is still there would
-        // send the model looking for a file the operator never lost.
+        // A failed discard throws, including when a committed delete still
+        // has staged bytes to clean up. Only report a completed discard
+        // after the archive service succeeds.
         $this->archive->delete($asset->id);
 
         return ToolResult::fail(sprintf(
@@ -274,9 +274,8 @@ final readonly class MediaCreateHandler
         // that was already there: it is the one the operator did not
         // ask for, and it is the one the retry recipe can find again.
         //
-        // A discard that cannot free the bytes throws, and the row stays:
-        // the refusal below would otherwise tell the model the duplicate
-        // is gone while it is still in the library.
+        // Propagate a failed discard so the refusal below only reports a
+        // completed removal of the duplicate.
         $this->archive->delete($asset->id);
 
         return ToolResult::fail(sprintf(

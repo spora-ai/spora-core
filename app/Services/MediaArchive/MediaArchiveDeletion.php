@@ -6,11 +6,18 @@ namespace Spora\Services\MediaArchive;
 
 use Closure;
 use Illuminate\Database\Capsule\Manager as Capsule;
+use Illuminate\Database\Connection;
 use Throwable;
+use WeakMap;
 
 /** Keeps local payloads recoverable until their database deletion commits. */
 final class MediaArchiveDeletion
 {
+    /** @var WeakMap<Connection, self>|null */
+    private static ?WeakMap $active = null;
+
+    private bool $cleanupFailed = false;
+
     /**
      * Use an explicit commit so its failure can still trigger rollback callbacks.
      *
@@ -22,11 +29,17 @@ final class MediaArchiveDeletion
     {
         $connection = Capsule::connection();
         $level = $connection->transactionLevel();
-        $connection->beginTransaction();
+        $active = self::$active ??= new WeakMap();
+        $ownsOperation = !isset($active[$connection]);
+        $operation = $active[$connection] ??= new self();
 
         try {
+            $connection->beginTransaction();
             $result = $delete();
             $connection->commit();
+            if ($ownsOperation && $operation->cleanupFailed) {
+                throw new MediaArchiveException('The media records were deleted. Some staged files still need cleanup.');
+            }
             return $result;
         } catch (Throwable $failure) {
             if ($connection->transactionLevel() > $level) {
@@ -34,6 +47,10 @@ final class MediaArchiveDeletion
                 $connection->rollBack($connection->getPdo()->inTransaction() ? $level : 0);
             }
             throw $failure;
+        } finally {
+            if ($ownsOperation) {
+                unset($active[$connection]);
+            }
         }
     }
 
@@ -58,12 +75,17 @@ final class MediaArchiveDeletion
         }
 
         $staged = $directory . '/' . basename($path);
+        $operation = self::$active[$connection] ?? null;
         try {
             $connection->afterRollBack(static function () use ($staged, $path): void {
                 clearstatcache(true, $path);
                 self::finish($staged, static fn(): bool => !file_exists($path) && rename($staged, $path), 'restore');
             });
-            $connection->afterCommit(static fn() => self::finish($staged, static fn(): bool => unlink($staged), 'remove'));
+            $connection->afterCommit(static function () use ($staged, $operation): void {
+                if (!self::finish($staged, static fn(): bool => unlink($staged), 'remove') && $operation !== null) {
+                    $operation->cleanupFailed = true;
+                }
+            });
         } catch (Throwable $failure) {
             self::quiet(static fn(): bool => rmdir($directory));
             throw $failure;
@@ -76,7 +98,7 @@ final class MediaArchiveDeletion
     public static function isMissing(string $path): bool
     {
         clearstatcache(true, $path);
-        if (is_file($path) || is_dir(self::stagingDirectory($path))) {
+        if (is_file($path) || self::hasPendingStage($path)) {
             return false;
         }
 
@@ -86,20 +108,28 @@ final class MediaArchiveDeletion
         return !is_file($path);
     }
 
+    public static function hasPendingStage(string $path): bool
+    {
+        $directory = self::stagingDirectory($path);
+        clearstatcache(true, $directory);
+        return is_dir($directory);
+    }
+
     private static function stagingDirectory(string $path): string
     {
         return dirname($path) . '/.pending-delete-' . hash('sha256', basename($path));
     }
 
     /** @param Closure(): bool $operation */
-    private static function finish(string $staged, Closure $operation, string $action): void
+    private static function finish(string $staged, Closure $operation, string $action): bool
     {
         clearstatcache(true, $staged);
         if (is_file($staged) && !self::quiet($operation)) {
             error_log(sprintf('Media archive could not %s staged payload %s', $action, $staged));
-            return;
+            return false;
         }
         self::quiet(static fn(): bool => rmdir(dirname($staged)));
+        return true;
     }
 
     /** @param Closure(): bool $operation */

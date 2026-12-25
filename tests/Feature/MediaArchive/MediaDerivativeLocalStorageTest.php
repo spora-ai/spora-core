@@ -14,6 +14,8 @@ use Spora\Services\DatabaseAssetStore;
 use Spora\Services\LocalAssetStore;
 use Spora\Services\MediaArchive\DerivativeOutput;
 use Spora\Services\MediaArchive\DerivativePayloadStore;
+use Spora\Services\MediaArchive\MediaArchiveDeletion;
+use Spora\Services\MediaArchive\MediaArchiveException;
 use Spora\Services\MediaArchive\MediaArchiveRetention;
 use Spora\Services\MediaArchive\MediaDerivativeProducerDiscovery;
 use Tests\Support\MediaArchiveTestSupport;
@@ -239,6 +241,43 @@ describe('local-mode derivative storage', function (): void {
         // would ever resolve again.
         expect(derivLocalFiles())->toHaveCount(2);
     })->skip(!extension_loaded('gd') && !extension_loaded('imagick'), 'needs GD or Imagick');
+
+    test('a re-render refuses a derivative whose payload is staged for deletion', function (): void {
+        $store = derivLocalStore();
+        $derivatives = MediaArchiveTestSupport::buildDerivativeService($store);
+        $payloads = derivLocalPayloads();
+        $parent = derivLocalParent($store);
+        $first = $derivatives->create(
+            parent: $parent,
+            output: new DerivativeOutput('original derivative bytes', 'application/pdf'),
+            format: 'pdf',
+            producerPlugin: 'rollback-test',
+            producerOperation: 'render',
+        );
+        $path = $payloads->pathFor($first);
+        expect($path)->not->toBeNull();
+        $oldBytes = $payloads->read($first);
+
+        try {
+            MediaArchiveDeletion::transaction(function () use ($derivatives, $parent, $path): void {
+                expect(MediaArchiveDeletion::stage($path))->toBeTrue();
+                $derivatives->create(
+                    parent: $parent,
+                    output: new DerivativeOutput('replacement bytes', 'application/pdf'),
+                    format: 'pdf',
+                    producerPlugin: 'rollback-test',
+                    producerOperation: 'render',
+                );
+            });
+            test()->fail('Expected staged derivative refresh to be refused.');
+        } catch (MediaArchiveException $exception) {
+            expect($exception->getMessage())->toContain('staged for deletion');
+        }
+
+        $restored = MediaAsset::query()->findOrFail((string) $first->id);
+        expect($payloads->read($restored))->toBe($oldBytes)
+            ->and($restored->byte_size)->toBe(strlen($oldBytes));
+    });
 
     test('deleting the parent unlinks the derivative bytes', function (): void {
         $store = derivLocalStore();
