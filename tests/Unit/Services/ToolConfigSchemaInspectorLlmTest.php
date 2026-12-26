@@ -42,6 +42,75 @@ it('renders multi-select values as resolved "Name (#id)" strings for the LLM', f
     expect($result['allowed_target_agents']['label'])->toBe('Allowed target agents');
 });
 
+it('projects descriptions only for allowed same-scope agents while keeping enum labels unchanged', function (): void {
+    $auth = bootAuthLayer();
+    $userId = $auth->register('llm-descriptions@example.com', HANDOVER_LLM_TEST_PW, 'LlmDescriptions');
+    $groupPrincipal = $this->makeGroupPrincipal($userId, 'llm-description-scope');
+    $userPrincipal = $this->createUserPrincipal($userId);
+
+    $allowed = Agent::create([
+        'principal_id' => $groupPrincipal,
+        'name'         => 'Allowed Agent',
+        'description'  => 'Handles permitted work.',
+        'max_steps'    => 5,
+        'is_active'    => true,
+    ]);
+    $foreign = Agent::create([
+        'principal_id' => $userPrincipal,
+        'name'         => 'Private Agent',
+        'description'  => 'DO NOT EXPOSE THIS DESCRIPTION',
+        'max_steps'    => 5,
+        'is_active'    => true,
+    ]);
+
+    $inspector = new ToolConfigSchemaInspector(principalResolver: new Spora\Services\PrincipalResolver());
+    $result = $inspector->getLlmToolSettings(
+        SubAgentTool::class,
+        ['allowed_target_agents' => [$allowed->id, $foreign->id]],
+        $userId,
+        agentId: $allowed->id,
+    );
+
+    expect($result['allowed_target_agents']['value'])->toBe([
+        "Allowed Agent (#{$allowed->id})",
+        "#{$foreign->id}",
+    ])->and($result['allowed_target_agents']['descriptions'])->toBe([
+        "Allowed Agent (#{$allowed->id})" => 'Handles permitted work.',
+    ]);
+});
+
+it('omits empty descriptions and caps descriptions at 600 Unicode characters', function (): void {
+    $auth = bootAuthLayer();
+    $userId = $auth->register('llm-description-cap@example.com', HANDOVER_LLM_TEST_PW, 'LlmDescriptionCap');
+
+    $longDescription = str_repeat('é', 601) . 'tail';
+    $described = Agent::create([
+        'principal_id' => $this->createUserPrincipal($userId),
+        'name'         => 'Described Agent',
+        'description'  => $longDescription,
+        'max_steps'    => 5,
+        'is_active'    => true,
+    ]);
+    $empty = Agent::create([
+        'principal_id' => $this->createUserPrincipal($userId),
+        'name'         => 'Empty Description',
+        'description'  => '  ',
+        'max_steps'    => 5,
+        'is_active'    => true,
+    ]);
+
+    $inspector = new ToolConfigSchemaInspector(principalResolver: new Spora\Services\PrincipalResolver());
+    $result = $inspector->getLlmToolSettings(
+        SubAgentTool::class,
+        ['allowed_target_agents' => [$described->id, $empty->id]],
+        $userId,
+    );
+    $descriptions = $result['allowed_target_agents']['descriptions'];
+
+    expect(mb_strlen($descriptions["Described Agent (#{$described->id})"]))->toBe(600)
+        ->and($descriptions)->not->toHaveKey("Empty Description (#{$empty->id})");
+});
+
 it('falls back to "#id" when the agent name cannot be resolved', function (): void {
     $auth = bootAuthLayer();
     $userId = $auth->register('llm-unresolved@example.com', HANDOVER_LLM_TEST_PW, 'LlmUnresolved');

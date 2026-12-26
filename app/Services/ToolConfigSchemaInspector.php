@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Spora\Services;
 
 use Spora\Models\Agent;
+use Spora\Tools\SubAgentTool;
 use Spora\Tools\ToolSettingSchema;
 
 /**
@@ -245,7 +246,7 @@ final class ToolConfigSchemaInspector
      *                                          projects to `[]` — the same
      *                                          fail-closed direction a null
      *                                          context produces.
-     * @return array<string, array{label: string, value: mixed}>
+     * @return array<string, array{label: string, value: mixed, descriptions?: array<string, string>}>
      */
     public function getLlmToolSettings(
         string $toolClass,
@@ -257,23 +258,18 @@ final class ToolConfigSchemaInspector
         $labels        = $this->getLlmSettingLabels($toolClass);
         $multiKeys     = array_flip($this->getMultiSelectKeys($toolClass));
         $resolveAsByKey = $this->getResolveAsByKey($toolClass);
-        $resolvedAgentNames = $this->resolveAgentNames($effectiveSettings, $multiKeys, $resolveAsByKey, $userId, $agentId);
+        $resolvedAgents = $this->resolveAgents($effectiveSettings, $multiKeys, $resolveAsByKey, $userId, $agentId);
 
         $result = [];
         foreach ($labels as $key => $label) {
             $value = $effectiveSettings[$key] ?? null;
-            if (isset($multiKeys[$key])) {
-                $resolveAs = $resolveAsByKey[$key] ?? 'agent';
-                $value = match ($resolveAs) {
-                    'skill' => $this->skillProjector?->project($value, $context) ?? [],
-                    'raw'   => is_array($value) ? array_values($value) : [],
-                    default => $this->formatAgentIdList($value, $resolvedAgentNames),
-                };
-            }
-            $result[$key] = [
-                'label' => $label,
-                'value' => $value,
-            ];
+            $resolveAs = isset($multiKeys[$key]) ? ($resolveAsByKey[$key] ?? 'agent') : null;
+            $result[$key] = ['label' => $label] + match ($resolveAs) {
+                'agent' => $this->projectAgentIdList($value, $resolvedAgents, $toolClass === SubAgentTool::class),
+                'skill' => ['value' => $this->skillProjector?->project($value, $context) ?? []],
+                'raw'   => ['value' => is_array($value) ? array_values($value) : []],
+                default => ['value' => $value],
+            };
         }
 
         return $result;
@@ -288,9 +284,9 @@ final class ToolConfigSchemaInspector
      *                                                 scoped to this agent's principal (intra-principal
      *                                                 scoping for the Handover tool). Null = legacy
      *                                                 visible-principals scope (operator defaults).
-     * @return array<int, string>                     id => "Name"
+     * @return array<int, array{name: string, description: ?string}> id => agent details
      */
-    private function resolveAgentNames(array $effectiveSettings, array $multiKeys, array $resolveAsByKey, ?int $userId, ?int $agentId = null): array
+    private function resolveAgents(array $effectiveSettings, array $multiKeys, array $resolveAsByKey, ?int $userId, ?int $agentId = null): array
     {
         // Multi-select values are user-controlled, so an unscoped lookup would
         // happily resolve another tenant's agent name and leak it to the LLM.
@@ -305,7 +301,7 @@ final class ToolConfigSchemaInspector
             return [];
         }
 
-        return $this->fetchAgentNameMap($userId, $ids, $agentId);
+        return $this->fetchAgentMap($userId, $ids, $agentId);
     }
 
     /**
@@ -350,9 +346,9 @@ final class ToolConfigSchemaInspector
      * behaviour preserved from before this change.
      *
      * @param  array<int, int> $ids
-     * @return array<int, string>
+     * @return array<int, array{name: string, description: ?string}>
      */
-    private function fetchAgentNameMap(int $userId, array $ids, ?int $agentId = null): array
+    private function fetchAgentMap(int $userId, array $ids, ?int $agentId = null): array
     {
         if ($this->principalResolver === null) {
             return [];
@@ -368,32 +364,39 @@ final class ToolConfigSchemaInspector
         }
         return Agent::whereIn('principal_id', $principalIds)
             ->whereIn('id', array_values($ids))
-            ->get(['id', 'name'])
-            ->mapWithKeys(static fn(Agent $a) => [(int) $a->id => (string) $a->name])
+            ->get(['id', 'name', 'description'])
+            ->mapWithKeys(static fn(Agent $a) => [(int) $a->id => [
+                'name' => (string) $a->name,
+                'description' => $a->description,
+            ]])
             ->all();
     }
 
     /**
      * @param  mixed              $value
-     * @param  array<int, string> $names  id => name
-     * @return list<string>
+     * @param  array<int, array{name: string, description: ?string}> $agents id => agent details
+     * @return array{value: list<string>, descriptions?: array<string, string>}
      */
-    private function formatAgentIdList(mixed $value, array $names): array
+    private function projectAgentIdList(mixed $value, array $agents, bool $includeDescriptions): array
     {
         if (!is_array($value)) {
-            return [];
+            return ['value' => []];
         }
-        $out = [];
+        $labels = [];
+        $descriptions = [];
         foreach ($value as $id) {
             $intId = (int) $id;
             if ($intId <= 0) {
                 continue;
             }
-            $out[] = isset($names[$intId])
-                ? "{$names[$intId]} (#{$intId})"
-                : "#{$intId}";
+            $label = isset($agents[$intId]) ? "{$agents[$intId]['name']} (#{$intId})" : "#{$intId}";
+            $labels[] = $label;
+            $description = $agents[$intId]['description'] ?? null;
+            if ($includeDescriptions && is_string($description) && trim($description) !== '') {
+                $descriptions[$label] = mb_substr(trim($description), 0, SubAgentTool::TARGET_DESCRIPTION_LIMIT, 'UTF-8');
+            }
         }
-        return $out;
+        return $descriptions === [] ? ['value' => $labels] : ['value' => $labels, 'descriptions' => $descriptions];
     }
 
     /**

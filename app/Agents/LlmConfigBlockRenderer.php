@@ -23,6 +23,12 @@ final class LlmConfigBlockRenderer
         $lines = [];
         foreach ($llmSettings as $setting) {
             $lines[] = '- ' . $setting['label'] . ': ' . $this->display($setting['value']);
+            if (isset($setting['descriptions']) && is_array($setting['descriptions']) && $setting['descriptions'] !== []) {
+                $json = json_encode($setting['descriptions'], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+                if (is_string($json)) {
+                    $lines[] = '  Allowed target descriptions (JSON): ' . $json;
+                }
+            }
         }
 
         return "\n[Effective Configuration]\n" . implode("\n", $lines);
