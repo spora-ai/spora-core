@@ -290,21 +290,34 @@ final class MediaDerivativeService
      * render from another producer, and a failed text extraction is no
      * reason to take those with it.
      *
-     * A file the filesystem refuses to unlink keeps its row — and its join
-     * row — so the bytes keep an owner instead of becoming an orphan on
-     * disk. The join row matters as much: without it the derivative
-     * resurfaces as a stray top-level library asset.
+     * A file the filesystem refuses to stage keeps its row and join row, so
+     * the bytes keep an owner instead of becoming an orphan on disk. The
+     * join row matters as much: without it the derivative resurfaces as a
+     * stray top-level library asset.
      */
     private function discardEmptyDerivative(MediaAsset $derivative): void
     {
-        if (!$this->payloads->remove($derivative)) {
-            return;
-        }
+        MediaArchiveDeletion::transaction(function () use ($derivative): void {
+            $id = (string) $derivative->id;
+            MediaAssetRowLock::acquire($id);
+            $locked = MediaAsset::query()->whereKey($id)->lockForUpdate()->first();
+            if ($locked === null) {
+                return;
+            }
 
-        MediaDerivative::query()
-            ->where('derivative_id', $derivative->id)
-            ->delete();
-        $derivative->delete();
+            $path = $this->payloads->pathFor($locked);
+            if (($path !== null && MediaArchiveDeletion::hasPendingStage($path))
+                || trim($this->payloads->read($locked)) !== ''
+                || !MediaArchiveDeletion::stage($path)
+            ) {
+                return;
+            }
+
+            MediaDerivative::query()
+                ->where('derivative_id', $locked->id)
+                ->delete();
+            $locked->delete();
+        }, reportCleanupFailure: false);
     }
 
     /**

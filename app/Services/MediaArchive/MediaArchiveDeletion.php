@@ -20,12 +20,13 @@ final class MediaArchiveDeletion
 
     /**
      * Use an explicit commit so its failure can still trigger rollback callbacks.
+     * Best-effort cleanup can log a failed unlink after commit and keep the committed result.
      *
      * @template T
      * @param Closure(): T $delete
      * @return T
      */
-    public static function transaction(Closure $delete): mixed
+    public static function transaction(Closure $delete, bool $reportCleanupFailure = true): mixed
     {
         $connection = Capsule::connection();
         $level = $connection->transactionLevel();
@@ -37,7 +38,7 @@ final class MediaArchiveDeletion
             $connection->beginTransaction();
             $result = $delete();
             $connection->commit();
-            if ($ownsOperation && $operation->cleanupFailed) {
+            if ($ownsOperation && $reportCleanupFailure && $operation->cleanupFailed) {
                 throw new MediaArchiveException('The media records were deleted. Some staged files still need cleanup.');
             }
             return $result;

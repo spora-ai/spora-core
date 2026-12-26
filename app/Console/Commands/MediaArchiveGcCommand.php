@@ -255,11 +255,10 @@ final class MediaArchiveGcCommand extends AbstractGcCommand
 
     private function legacyAssetIsOnDisk(string $assetsDir, string $assetUrl): bool
     {
-        // Legacy local-mode URLs look like `/api/v1/assets/<token>.<ext>`.
-        // Anything else is reported as present so data URLs and external
-        // URLs are never treated as local files.
+        // Tokenless rows retain the legacy basename lookup. Keep rows whose
+        // URL has no usable path.
         $path = parse_url($assetUrl, PHP_URL_PATH);
-        if (!is_string($path) || $path === '' || str_starts_with($path, 'data:')) {
+        if (!is_string($path) || $path === '') {
             return true;
         }
         $filename = basename($path);

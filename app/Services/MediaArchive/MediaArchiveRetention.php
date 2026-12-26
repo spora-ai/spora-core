@@ -162,6 +162,7 @@ final class MediaArchiveRetention
         foreach ($ids as $id) {
             $wasDeleted = MediaArchiveDeletion::transaction(
                 static fn(): bool => self::purgeTempRow($id, $payloads),
+                reportCleanupFailure: false,
             );
             $deleted += (int) $wasDeleted;
         }
