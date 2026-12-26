@@ -223,6 +223,45 @@ final class ToolDefinitionBuilderEnumSourceStub extends AbstractTool
 
 describe('ToolDefinitionBuilder wires #[ToolParameter(enumSource)] into the LLM-facing schema', function (): void {
 
+    it('adds allowlisted agent descriptions through the real config renderer without changing the target enum', function (): void {
+        $description = "Quoted \"text\" & <tag> 'apostrophe'\nUnicode: café";
+        $labels = ['Allowed Agent (#11)', 'Second Agent (#4)'];
+        $config = Mockery::mock(Spora\Services\ToolConfigService::class);
+        $config->shouldReceive('getEffectiveSettings')->andReturn(['allowed_target_agents' => [11, 4]]);
+        $config->shouldReceive('getLlmToolSettings')->andReturn([
+            'allowed_target_agents' => [
+                'label' => 'Allowed target agents',
+                'value' => $labels,
+                'descriptions' => [$labels[0] => $description],
+            ],
+        ]);
+
+        $tool = new Spora\Tools\SubAgentTool(
+            Mockery::mock(Spora\Services\HandoverServiceInterface::class),
+            Mockery::mock(Spora\Services\SubAgentServiceInterface::class),
+            $config,
+        );
+        $builder = new ToolDefinitionBuilder(
+            [$tool],
+            $config,
+            null,
+            fn(array $settings): string => (new Spora\Agents\LlmConfigBlockRenderer())->render($settings),
+        );
+
+        $defs = $builder->buildToolDefinitions([Spora\Tools\SubAgentTool::class], 1);
+        $definition = $defs[0]['function'];
+        $parameter = $definition['parameters']['properties']['target_agent_id'];
+
+        expect($parameter['enum'])->toBe($labels)
+            ->and($definition['description'])->toContain('Allowed target descriptions (JSON):')
+            ->and($definition['description'])->not->toContain('DO NOT EXPOSE')
+            ->and($definition['description'])->not->toContain('<tag>');
+
+        preg_match('/Allowed target descriptions \\(JSON\\): (.+)$/m', $definition['description'], $matches);
+        expect(json_decode($matches[1] ?? '', true, flags: JSON_THROW_ON_ERROR))
+            ->toBe([$labels[0] => $description]);
+    });
+
     it('injects enum and description suffix from the runtime-resolved setting values', function (): void {
         $config = Mockery::mock(Spora\Services\ToolConfigService::class);
         // The builder calls both getEffectiveSettings() (for raw ids)
