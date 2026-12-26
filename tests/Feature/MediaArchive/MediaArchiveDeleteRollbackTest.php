@@ -171,6 +171,80 @@ test('rolling back a refresh and delete together discards the replacement payloa
         ->and(glob($storage . '/.pending-delete-*'))->toBe([]);
 });
 
+test('a refresh keeps the original row and bytes when the asset directory is read-only', function (): void {
+    $store = rollbackFixtureStore();
+    $derivatives = MediaArchiveTestSupport::buildDerivativeService($store);
+    $payloads = new DerivativePayloadStore(BASE_PATH);
+    $parent = rollbackFixtureAsset($store, testGenerateUuidV4(), 'parent.png', 'parent bytes');
+    $original = $derivatives->create($parent, new DerivativeOutput('original bytes', 'image/png'), 'preview', 'fixture', 'render');
+    $originalRow = MediaAsset::query()->findOrFail($original->id)->getRawOriginal();
+    $storage = $GLOBALS['mediaDeleteRollbackDir'] . '/assets';
+
+    chmod($storage, 0500);
+    clearstatcache(true, $storage);
+    try {
+        if (is_writable($storage)) {
+            $this->markTestSkipped('This process can write to a read-only directory.');
+        }
+
+        expect(fn() => $derivatives->create($parent, new DerivativeOutput('new bytes', 'image/png'), 'preview', 'fixture', 'render'))
+            ->toThrow(MediaArchiveException::class, 'Could not write the replacement derivative payload.');
+
+        $retained = MediaAsset::query()->findOrFail($original->id);
+        expect($retained->getRawOriginal())->toBe($originalRow)
+            ->and($payloads->read($retained))->toBe('original bytes')
+            ->and(glob($storage . '/*'))->toHaveCount(2);
+    } finally {
+        chmod($storage, 0700);
+    }
+});
+
+test('a refresh keeps its committed replacement when the old file cannot be unlinked', function (): void {
+    $dir = $GLOBALS['mediaDeleteRollbackDir'];
+    $probe = $dir . '/permission-probe';
+    mkdir($probe, 0500);
+    $canWrite = is_writable($probe);
+    rmdir($probe);
+    if ($canWrite) {
+        $this->markTestSkipped('This process can remove files in a read-only directory.');
+    }
+
+    $store = rollbackFixtureStore();
+    $derivatives = MediaArchiveTestSupport::buildDerivativeService($store);
+    $payloads = new DerivativePayloadStore(BASE_PATH);
+    $parent = rollbackFixtureAsset($store, testGenerateUuidV4(), 'parent.png', 'parent bytes');
+    $original = $derivatives->create($parent, new DerivativeOutput('original bytes', 'image/png'), 'preview', 'fixture', 'render');
+    $storage = $dir . '/assets';
+
+    $connection = Capsule::connection();
+    $connection->commit();
+    TestDatabaseFactory::markWorkerDbDirty();
+    $dispatcher = new Dispatcher();
+    $previousDispatcher = $connection->getEventDispatcher();
+    $connection->setEventDispatcher($dispatcher);
+    $dispatcher->listen(TransactionCommitting::class, static function () use ($storage): void {
+        chmod($storage, 0500);
+    });
+
+    try {
+        $refreshed = $derivatives->create($parent, new DerivativeOutput('new bytes', 'image/png'), 'preview', 'fixture', 'render');
+        $committed = MediaAsset::query()->findOrFail($original->id);
+
+        expect($committed->asset_token)->toBe($refreshed->asset_token)
+            ->and($committed->asset_token)->not->toBe($original->asset_token)
+            ->and($payloads->read($committed))->toBe('new bytes')
+            ->and($payloads->read($original))->toBe('original bytes');
+    } finally {
+        chmod($storage, 0700);
+        if ($previousDispatcher === null) {
+            $connection->unsetEventDispatcher();
+        } else {
+            $connection->setEventDispatcher($previousDispatcher);
+        }
+        $connection->beginTransaction();
+    }
+});
+
 test('a committed delete removes staged payload copies', function (): void {
     $fixture = rollbackFixtureGraph();
     $fixture['service']->delete((string) $fixture['parent']->id);

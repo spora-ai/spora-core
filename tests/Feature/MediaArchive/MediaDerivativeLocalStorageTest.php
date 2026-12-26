@@ -251,7 +251,7 @@ describe('local-mode derivative storage', function (): void {
             ->and(derivLocalFiles())->toHaveCount(2);
     })->skip(!extension_loaded('gd') && !extension_loaded('imagick'), 'needs GD or Imagick');
 
-    test('a failed derivative row save restores the previous local bytes', function (): void {
+    test('a rejected derivative row save restores the previous local bytes', function (bool $veto): void {
         $store = derivLocalStore();
         $derivatives = MediaArchiveTestSupport::buildDerivativeService($store);
         $payloads = derivLocalPayloads();
@@ -273,10 +273,14 @@ describe('local-mode derivative storage', function (): void {
         $previousDispatcher = MediaAsset::getEventDispatcher();
         $dispatcher = new Dispatcher();
         MediaAsset::setEventDispatcher($dispatcher);
-        $dispatcher->listen($event, static function (MediaAsset $asset) use ($first): void {
-            if ((string) $asset->id === (string) $first->id) {
-                throw new RuntimeException('forced derivative row save failure');
+        $dispatcher->listen($event, static function (MediaAsset $asset) use ($first, $veto): ?bool {
+            if ($asset->id !== $first->id) {
+                return null;
             }
+            if ($veto) {
+                return false;
+            }
+            throw new RuntimeException('forced derivative row save failure');
         });
 
         try {
@@ -286,7 +290,10 @@ describe('local-mode derivative storage', function (): void {
                 format: 'thumbnail-256',
                 producerPlugin: 'rollback-test',
                 producerOperation: 'render',
-            ))->toThrow(RuntimeException::class, 'forced derivative row save failure');
+            ))->toThrow(
+                $veto ? MediaArchiveException::class : RuntimeException::class,
+                $veto ? 'Could not save the refreshed derivative.' : 'forced derivative row save failure',
+            );
         } finally {
             if ($previousDispatcher === null) {
                 MediaAsset::unsetEventDispatcher();
@@ -300,7 +307,7 @@ describe('local-mode derivative storage', function (): void {
             ->and($payloads->read($restored))->toBe($oldBytes)
             ->and($restored->getRawOriginal())->toBe($oldRow)
             ->and(derivLocalFiles())->toBe($oldFiles);
-    });
+    })->with(['exception' => [false], 'veto' => [true]]);
 
     test('an enclosing transaction rollback restores original derivative bytes and metadata', function (): void {
         $store = derivLocalStore();
