@@ -116,6 +116,23 @@ final class MediaArchiveDeletion
         return is_dir($directory);
     }
 
+    /** Remove a payload whose token is no longer referenced by the database. */
+    public static function discardUnreferencedPayload(string $path): void
+    {
+        // A refresh followed by deletion can roll back both operations. If
+        // the delete has not restored the new version yet, discard its backup
+        // so that callback cannot bring an unreferenced file back.
+        if (self::hasPendingStage($path)) {
+            $staged = self::stagingDirectory($path) . '/' . basename($path);
+            self::finish($staged, static fn(): bool => unlink($staged), 'remove');
+        }
+
+        clearstatcache(true, $path);
+        if (is_file($path) && !self::quiet(static fn(): bool => unlink($path))) {
+            error_log(sprintf('Media archive could not remove unreferenced payload %s', $path));
+        }
+    }
+
     private static function stagingDirectory(string $path): string
     {
         return dirname($path) . '/.pending-delete-' . hash('sha256', basename($path));

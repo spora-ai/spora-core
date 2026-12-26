@@ -8,6 +8,7 @@ use Illuminate\Database\Capsule\Manager as Capsule;
 use Illuminate\Database\Events\TransactionCommitting;
 use Illuminate\Database\QueryException;
 use Illuminate\Events\Dispatcher;
+use RuntimeException;
 use Spora\Core\Paths;
 use Spora\Core\SecurityManager;
 use Spora\Models\MediaAsset;
@@ -15,6 +16,7 @@ use Spora\Models\MediaDerivative;
 use Spora\Services\AutoAssetStore;
 use Spora\Services\DatabaseAssetStore;
 use Spora\Services\LocalAssetStore;
+use Spora\Services\MediaArchive\DerivativeOutput;
 use Spora\Services\MediaArchive\DerivativePayloadStore;
 use Spora\Services\MediaArchive\MediaArchiveException;
 use Spora\Services\MediaArchive\MediaArchiveService;
@@ -141,6 +143,32 @@ test('a later derivative delete failure restores earlier unlinked rows and exact
     } finally {
         Capsule::statement("DROP TRIGGER IF EXISTS {$trigger}");
     }
+});
+
+test('rolling back a refresh and delete together discards the replacement payload', function (): void {
+    $store = rollbackFixtureStore();
+    $archive = MediaArchiveTestSupport::buildService($store);
+    $derivatives = MediaArchiveTestSupport::buildDerivativeService($store);
+    $payloads = new DerivativePayloadStore(BASE_PATH);
+    $parent = rollbackFixtureAsset($store, testGenerateUuidV4(), 'parent.png', 'parent bytes');
+    $original = $derivatives->create($parent, new DerivativeOutput('original bytes', 'image/png'), 'preview', 'fixture', 'render');
+
+    expect(fn() => Capsule::connection()->transaction(function () use ($archive, $derivatives, $parent, $payloads, $original): void {
+        $refreshed = $derivatives->create($parent, new DerivativeOutput('new bytes', 'image/png'), 'preview', 'fixture', 'render');
+        expect($payloads->read($original))->toBe('original bytes')
+            ->and($payloads->read($refreshed))->toBe('new bytes');
+
+        $archive->delete($parent->id);
+        expect(MediaAsset::query()->find($refreshed->id))->toBeNull();
+        throw new RuntimeException('Roll back the refresh and delete.');
+    }))->toThrow(RuntimeException::class, 'Roll back the refresh and delete.');
+
+    $restored = MediaAsset::query()->findOrFail($original->id);
+    $storage = $GLOBALS['mediaDeleteRollbackDir'] . '/assets';
+    expect($restored->asset_token)->toBe($original->asset_token)
+        ->and($payloads->read($restored))->toBe('original bytes')
+        ->and(glob($storage . '/*'))->toHaveCount(2)
+        ->and(glob($storage . '/.pending-delete-*'))->toBe([]);
 });
 
 test('a committed delete removes staged payload copies', function (): void {

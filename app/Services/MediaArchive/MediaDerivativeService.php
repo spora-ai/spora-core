@@ -662,16 +662,13 @@ final class MediaDerivativeService
      * this same row, so a producer that fixes a bad extraction must be able
      * to land it.
      *
-     * A re-render must not leave the previous file behind. Two things keep
-     * it in place: the `asset_token` never changes, and the row's `filename`
-     * — which {@see LocalAssetStore::storedExtension()} prefers over the MIME
-     * — is left alone here precisely so a changed `mime_type` cannot resolve
-     * a different on-disk suffix mid-refresh. Asserted by the local-mode
-     * round-trip in `MediaDerivativeLocalStorageTest`.
+     * The derivative ID, URL and filename stay stable. Local payloads get a
+     * new private token so the previous row version can still read its file
+     * until the new token and metadata commit together.
      */
     private function refresh(MediaAsset $existing, DerivativeOutput $output): MediaAsset
     {
-        return Capsule::connection()->transaction(function () use ($existing, $output): MediaAsset {
+        return MediaArchiveDeletion::transaction(function () use ($existing, $output): MediaAsset {
             $id = (string) $existing->id;
             MediaAssetRowLock::acquire($id);
             $locked = MediaAsset::query()->whereKey($id)->lockForUpdate()->first();
@@ -679,11 +676,9 @@ final class MediaDerivativeService
                 throw new MediaArchiveException('Cannot refresh a derivative that no longer exists.');
             }
 
-            if ($locked->storage_mode === 'local') {
-                $path = $this->payloads->pathFor($locked);
-                if ($path !== null && MediaArchiveDeletion::hasPendingStage($path)) {
-                    throw new MediaArchiveException('Cannot refresh a derivative while its payload is staged for deletion.');
-                }
+            $previousPath = $this->payloads->pathFor($locked);
+            if ($previousPath !== null && MediaArchiveDeletion::hasPendingStage($previousPath)) {
+                throw new MediaArchiveException('Cannot refresh a derivative while its payload is staged for deletion.');
             }
 
             $locked->mime_type = $output->mime;
@@ -693,29 +688,17 @@ final class MediaDerivativeService
             $locked->height = $output->height;
             $locked->duration_seconds = $output->durationSeconds;
             $locked->updated_at = Carbon::now();
-            $this->rewriteStoredBytes($locked, $output->bytes);
-            $locked->save();
+            if ($locked->storage_mode === 'data_url') {
+                $locked->payload = $output->bytes;
+            } elseif ($locked->storage_mode === 'local') {
+                $this->payloads->replaceLocal($locked, $output->bytes, $previousPath);
+            }
+            if (!$locked->save()) {
+                throw new MediaArchiveException('Could not save the refreshed derivative.');
+            }
 
             return $locked;
         });
-    }
-
-    /**
-     * Overwrite the derivative's stored payload in place — the BLOB
-     * column in `data_url` mode, the on-disk file in `local` mode. The
-     * `asset_token` is deliberately left alone: a fresh token would
-     * orphan the previous file on every re-render.
-     */
-    private function rewriteStoredBytes(MediaAsset $existing, string $bytes): void
-    {
-        if ($existing->storage_mode === 'data_url') {
-            $existing->payload = $bytes;
-            return;
-        }
-        if ($existing->storage_mode !== 'local') {
-            return;
-        }
-        $this->payloads->rewrite($existing, $bytes);
     }
 
     /**

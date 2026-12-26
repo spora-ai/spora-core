@@ -204,12 +204,7 @@ describe('local-mode derivative storage', function (): void {
             ['format-webp', 'image/webp'],
         ]);
 
-    test('a re-render rewrites the same file rather than orphaning the previous one', function (): void {
-        // `create_derivative` documents idempotency on the natural key, so a
-        // repeat lands on `refresh()`. `refresh()` changes `mime_type`, and
-        // the suffix the reader resolves used to be derived from the MIME —
-        // so a refresh could resolve a different path, write a second file,
-        // and leave the first orphaned on disk forever.
+    test('a committed re-render keeps its public identity and removes the previous version', function (): void {
         $store = derivLocalStore();
         $derivatives = MediaArchiveTestSupport::buildDerivativeService($store);
         $payloads = derivLocalPayloads();
@@ -238,15 +233,176 @@ describe('local-mode derivative storage', function (): void {
         );
         $second = MediaAsset::query()->find((string) $second->id) ?? $second;
 
-        expect((string) $second->id)->toBe((string) $first->id);
-        expect($payloads->pathFor($second))->toBe($pathBefore);
-        expect($payloads->read($second))->toBe('RIFF0000WEBP-SECOND');
-        expect($payloads->read($second))->not->toBe($bytesBefore);
-        // Still two files: the parent's own bytes and the derivative's.
-        // A third would be the orphaned original render, which no reader
-        // would ever resolve again.
-        expect(derivLocalFiles())->toHaveCount(2);
+        expect($second->id)->toBe($first->id)
+            ->and($second->asset_url)->toBe($first->asset_url)
+            ->and($second->filename)->toBe($first->filename)
+            ->and($payloads->pathFor($second))->not->toBe($pathBefore)
+            ->and($payloads->read($first))->toBe($bytesBefore)
+            ->and($payloads->read($second))->toBe('RIFF0000WEBP-SECOND');
+
+        $connection = Capsule::connection();
+        $connection->commit();
+        TestDatabaseFactory::markWorkerDbDirty();
+        $connection->beginTransaction();
+
+        $committed = MediaAsset::query()->findOrFail($first->id);
+        expect(is_file($pathBefore))->toBeFalse()
+            ->and($payloads->read($committed))->toBe('RIFF0000WEBP-SECOND')
+            ->and(derivLocalFiles())->toHaveCount(2);
     })->skip(!extension_loaded('gd') && !extension_loaded('imagick'), 'needs GD or Imagick');
+
+    test('a failed derivative row save restores the previous local bytes', function (): void {
+        $store = derivLocalStore();
+        $derivatives = MediaArchiveTestSupport::buildDerivativeService($store);
+        $payloads = derivLocalPayloads();
+        $parent = derivLocalParent($store);
+        $first = $derivatives->create(
+            parent: $parent,
+            output: new DerivativeOutput('original saved bytes', 'image/webp', 4, 5, 3.25),
+            format: 'thumbnail-256',
+            producerPlugin: 'rollback-test',
+            producerOperation: 'render',
+        );
+        $first = MediaAsset::query()->findOrFail((string) $first->id);
+        $oldPath = $payloads->pathFor($first);
+        expect($oldPath)->not->toBeNull();
+        $oldBytes = $payloads->read($first);
+        $oldRow = $first->getRawOriginal();
+        $oldFiles = derivLocalFiles();
+        $event = 'eloquent.updating: ' . MediaAsset::class;
+        $previousDispatcher = MediaAsset::getEventDispatcher();
+        $dispatcher = new Dispatcher();
+        MediaAsset::setEventDispatcher($dispatcher);
+        $dispatcher->listen($event, static function (MediaAsset $asset) use ($first): void {
+            if ((string) $asset->id === (string) $first->id) {
+                throw new RuntimeException('forced derivative row save failure');
+            }
+        });
+
+        try {
+            expect(fn() => $derivatives->create(
+                parent: $parent,
+                output: new DerivativeOutput('replacement bytes', 'image/png', 8, 9, 6.5),
+                format: 'thumbnail-256',
+                producerPlugin: 'rollback-test',
+                producerOperation: 'render',
+            ))->toThrow(RuntimeException::class, 'forced derivative row save failure');
+        } finally {
+            if ($previousDispatcher === null) {
+                MediaAsset::unsetEventDispatcher();
+            } else {
+                MediaAsset::setEventDispatcher($previousDispatcher);
+            }
+        }
+
+        $restored = MediaAsset::query()->findOrFail((string) $first->id);
+        expect($payloads->pathFor($restored))->toBe($oldPath)
+            ->and($payloads->read($restored))->toBe($oldBytes)
+            ->and($restored->getRawOriginal())->toBe($oldRow)
+            ->and(derivLocalFiles())->toBe($oldFiles);
+    });
+
+    test('an enclosing transaction rollback restores original derivative bytes and metadata', function (): void {
+        $store = derivLocalStore();
+        $derivatives = MediaArchiveTestSupport::buildDerivativeService($store);
+        $payloads = derivLocalPayloads();
+        $parent = derivLocalParent($store);
+        $first = $derivatives->create(
+            parent: $parent,
+            output: new DerivativeOutput('original transaction bytes', 'image/webp', 2, 3, 1.75),
+            format: 'thumbnail-256',
+            producerPlugin: 'rollback-test',
+            producerOperation: 'render',
+        );
+        $first = MediaAsset::query()->findOrFail((string) $first->id);
+        $oldPath = $payloads->pathFor($first);
+        expect($oldPath)->not->toBeNull();
+        $oldBytes = $payloads->read($first);
+        $oldRow = $first->getRawOriginal();
+        $oldFiles = derivLocalFiles();
+
+        expect(fn() => Capsule::connection()->transaction(function () use ($derivatives, $parent, $payloads, $first): void {
+            $refreshed = $derivatives->create(
+                parent: $parent,
+                output: new DerivativeOutput('transaction replacement bytes', 'image/png', 7, 8, 9.5),
+                format: 'thumbnail-256',
+                producerPlugin: 'rollback-test',
+                producerOperation: 'render',
+            );
+            expect((string) $refreshed->id)->toBe((string) $first->id)
+                ->and($payloads->read($refreshed))->toBe('transaction replacement bytes')
+                ->and($refreshed->mime_type)->toBe('image/png');
+            throw new RuntimeException('rollback successful derivative refresh');
+        }))->toThrow(RuntimeException::class, 'rollback successful derivative refresh');
+
+        $restored = MediaAsset::query()->findOrFail((string) $first->id);
+        expect($payloads->pathFor($restored))->toBe($oldPath)
+            ->and($payloads->read($restored))->toBe($oldBytes)
+            ->and($restored->getRawOriginal())->toBe($oldRow)
+            ->and(derivLocalFiles())->toBe($oldFiles);
+    });
+
+    test('a rejected refresh commit restores the original local payload and row', function (): void {
+        $store = derivLocalStore();
+        $derivatives = MediaArchiveTestSupport::buildDerivativeService($store);
+        $payloads = derivLocalPayloads();
+        $parent = derivLocalParent($store);
+        $first = $derivatives->create(
+            parent: $parent,
+            output: new DerivativeOutput('original commit bytes', 'image/webp', 3, 4, 2.5),
+            format: 'thumbnail-256',
+            producerPlugin: 'rollback-test',
+            producerOperation: 'render',
+        );
+        $first = MediaAsset::query()->findOrFail((string) $first->id);
+        $oldPath = $payloads->pathFor($first);
+        expect($oldPath)->not->toBeNull();
+        $oldBytes = $payloads->read($first);
+        $oldRow = $first->getRawOriginal();
+        $oldFiles = derivLocalFiles();
+
+        $connection = Capsule::connection();
+        $connection->commit();
+        TestDatabaseFactory::markWorkerDbDirty();
+        $previousDispatcher = $connection->getEventDispatcher();
+        $dispatcher = new Dispatcher();
+        $connection->setEventDispatcher($dispatcher);
+        $dispatcher->listen(TransactionCommitting::class, static function (): void {
+            throw new RuntimeException('forced derivative refresh commit rejection');
+        });
+
+        try {
+            expect(fn() => $derivatives->create(
+                parent: $parent,
+                output: new DerivativeOutput('commit replacement bytes', 'image/png', 9, 10, 7.5),
+                format: 'thumbnail-256',
+                producerPlugin: 'rollback-test',
+                producerOperation: 'render',
+            ))->toThrow(RuntimeException::class, 'forced derivative refresh commit rejection');
+
+            expect($connection->transactionLevel())->toBe(0)
+                ->and($connection->getPdo()->inTransaction())->toBeFalse();
+        } finally {
+            if ($connection->getPdo()->inTransaction()) {
+                $connection->getPdo()->rollBack();
+            }
+            if ($connection->transactionLevel() > 0) {
+                $connection->rollBack(0);
+            }
+            if ($previousDispatcher === null) {
+                $connection->unsetEventDispatcher();
+            } else {
+                $connection->setEventDispatcher($previousDispatcher);
+            }
+            $connection->beginTransaction();
+        }
+
+        $restored = MediaAsset::query()->findOrFail((string) $first->id);
+        expect($payloads->pathFor($restored))->toBe($oldPath)
+            ->and($payloads->read($restored))->toBe($oldBytes)
+            ->and($restored->getRawOriginal())->toBe($oldRow)
+            ->and(derivLocalFiles())->toBe($oldFiles);
+    });
 
     test('a re-render refuses a derivative whose payload is staged for deletion', function (): void {
         $store = derivLocalStore();
