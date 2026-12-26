@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Spora\Core;
 
 use Illuminate\Database\Capsule\Manager as Capsule;
+use Illuminate\Database\DatabaseTransactionsManager;
 use Spora\Core\Exceptions\DatabaseNotBootedException;
 use Spora\Extensions\AppLoader;
 use Spora\Plugins\PluginLoader;
@@ -84,6 +85,8 @@ final class Database
         }
 
         $capsule->setAsGlobal();
+        // Media archive payload moves follow the outermost transaction outcome.
+        $capsule->getConnection()->setTransactionManager(new DatabaseTransactionsManager());
         $capsule->bootEloquent();
 
         self::$capsule = $capsule;

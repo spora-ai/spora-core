@@ -6,6 +6,9 @@ namespace Tests\Unit\Console;
 
 use Closure;
 use FilesystemIterator;
+use Illuminate\Database\Capsule\Manager as Capsule;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Events\Dispatcher;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
@@ -16,6 +19,8 @@ use Spora\Models\MediaAsset;
 use Spora\Services\AutoAssetStore;
 use Spora\Services\DataUrlAssetStore;
 use Spora\Services\LocalAssetStore;
+use Spora\Services\MediaArchive\DerivativePayloadStore;
+use Spora\Services\MediaArchive\MediaArchiveDeletion;
 use Spora\Services\MediaArchive\MediaIngestRequest;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -110,8 +115,10 @@ it('prints success and deletes nothing when the archive is empty', function (): 
     }
 });
 
-it('keeps rows whose on-disk asset is present and counts them as kept', function (): void {
+it('keeps rows whose on-disk payload is present or staged for deletion', function (bool $stage): void {
     [$tester, $restore, $tmp, $paths] = makeGcCommandTester();
+    $connection = Capsule::connection();
+    $connection->beginTransaction();
     try {
         // Force a local-mode row whose asset_url points at a real file we
         // place in the assets dir the command will scan.
@@ -125,7 +132,12 @@ it('keeps rows whose on-disk asset is present and counts them as kept', function
 
         $assetsDir = $tmp . '/assets';
         @mkdir($assetsDir, 0755, recursive: true);
-        file_put_contents($assetsDir . '/keep-token.png', 'png-bytes');
+        $path = $assetsDir . '/keep-token.png';
+        file_put_contents($path, 'png-bytes');
+        if ($stage) {
+            expect(MediaArchiveDeletion::stage($path))->toBeTrue()
+                ->and(is_file($path))->toBeFalse();
+        }
 
         $tester->execute(['--max-age-days' => '0']);
 
@@ -134,9 +146,10 @@ it('keeps rows whose on-disk asset is present and counts them as kept', function
         expect($tester->getDisplay())->toContain('1 kept');
         expect(MediaAsset::query()->count())->toBe(1);
     } finally {
+        $connection->rollBack();
         $restore();
     }
-});
+})->with(['present' => false, 'staged' => true]);
 
 it('deletes a row whose on-disk asset is missing', function (): void {
     [$tester, $restore] = makeGcCommandTester();
@@ -166,6 +179,89 @@ it('deletes a row whose on-disk asset is missing', function (): void {
         expect($tester->getDisplay())->toContain('0 kept');
         expect(MediaAsset::query()->count())->toBe(0);
     } finally {
+        $restore();
+    }
+});
+
+it('checks the storage token payload instead of the UUID in the public URL', function (bool $stage): void {
+    [$tester, $restore, $tmp] = makeGcCommandTester();
+    $connection = Capsule::connection();
+    $connection->beginTransaction();
+    try {
+        $asset = new MediaAsset();
+        $asset->id = testGenerateUuidV4();
+        $asset->storage_mode = 'local';
+        $asset->asset_url = '/api/v1/assets/' . $asset->id . '.png';
+        $asset->asset_token = 'actual-storage-token';
+        $asset->media_type = 'image';
+        $asset->mime_type = 'image/png';
+        $asset->filename = 'source.png';
+        $asset->created_at = \Illuminate\Support\Carbon::now()->subDays(2);
+        $asset->save();
+
+        $path = (new DerivativePayloadStore(BASE_PATH))->pathFor($asset);
+        expect($path)->not->toBeNull();
+        @mkdir(dirname($path), 0755, recursive: true);
+        file_put_contents($path, 'token payload bytes');
+        if ($stage) {
+            expect(MediaArchiveDeletion::stage($path))->toBeTrue();
+        }
+
+        $tester->execute(['--max-age-days' => '0']);
+
+        expect($tester->getStatusCode())->toBe(Command::SUCCESS)
+            ->and($tester->getDisplay())->toContain('0 deleted', '1 kept')
+            ->and(MediaAsset::query()->whereKey($asset->id)->exists())->toBeTrue();
+    } finally {
+        $connection->rollBack();
+        $restore();
+    }
+})->with(['present token file' => false, 'staged token file' => true]);
+
+it('keeps an orphan candidate whose payload is restored before the locked recheck', function (): void {
+    [$tester, $restore] = makeGcCommandTester();
+    $connection = Capsule::connection();
+    $previousDispatcher = $connection->getEventDispatcher();
+    try {
+        $asset = new MediaAsset();
+        $asset->id = testGenerateUuidV4();
+        $asset->storage_mode = 'local';
+        $asset->asset_url = '/api/v1/assets/' . $asset->id . '.png';
+        $asset->asset_token = 'restored-token';
+        $asset->media_type = 'image';
+        $asset->mime_type = 'image/png';
+        $asset->filename = 'source.png';
+        $asset->created_at = \Illuminate\Support\Carbon::now()->subDays(2);
+        $asset->save();
+
+        $path = (new DerivativePayloadStore(BASE_PATH))->pathFor($asset);
+        expect($path)->not->toBeNull();
+        @mkdir(dirname($path), 0755, recursive: true);
+        $dispatcher = new Dispatcher();
+        $calls = 0;
+        $dispatcher->listen(QueryExecuted::class, static function (QueryExecuted $query) use (&$calls, $asset, $path): void {
+            $sql = strtolower(str_replace(['"', '`'], '', $query->sql));
+            $locked = str_starts_with($sql, 'update media_assets ') || str_ends_with($sql, 'for update');
+            if ($calls === 0 && $locked && str_contains($sql, 'media_assets') && in_array($asset->id, $query->bindings, true)) {
+                $calls++;
+                file_put_contents($path, 'restored bytes');
+            }
+        });
+        $connection->setEventDispatcher($dispatcher);
+
+        $tester->execute(['--max-age-days' => '0']);
+
+        expect($calls)->toBe(1)
+            ->and($tester->getStatusCode())->toBe(Command::SUCCESS)
+            ->and($tester->getDisplay())->toContain('0 deleted', '1 kept')
+            ->and(MediaAsset::query()->whereKey($asset->id)->exists())->toBeTrue()
+            ->and(file_get_contents($path))->toBe('restored bytes');
+    } finally {
+        if ($previousDispatcher === null) {
+            $connection->unsetEventDispatcher();
+        } else {
+            $connection->setEventDispatcher($previousDispatcher);
+        }
         $restore();
     }
 });

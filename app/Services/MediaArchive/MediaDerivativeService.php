@@ -134,7 +134,7 @@ final class MediaDerivativeService
      * join row, and its on-disk payload — before the parent itself goes
      * away.
      *
-     * @return bool False when a derivative's bytes survived the unlink.
+     * @return bool False when a derivative's payload could not be staged for deletion.
      *              The row of such a derivative stays, so the bytes keep
      *              a row pointing at them and a retry can free them.
      */
@@ -162,11 +162,11 @@ final class MediaDerivativeService
      * opportunistic sweep that runs off raw row ids, with no
      * `MediaDerivativeService` in scope and no reason to construct one.
      *
-     * @return bool False when a derivative's bytes survived the unlink.
+     * @return bool False when a derivative's payload could not be staged for deletion.
      */
     public static function deleteRowsWithPayloads(MediaAsset $parent, DerivativePayloadStore $payloads): bool
     {
-        return Capsule::connection()->transaction(static function () use ($parent, $payloads): bool {
+        return MediaArchiveDeletion::transaction(static function () use ($parent, $payloads): bool {
             MediaAssetRowLock::acquire((string) $parent->id);
             $derivativeIds = MediaDerivative::query()
                 ->where('parent_id', $parent->id)
@@ -185,9 +185,9 @@ final class MediaDerivativeService
                 if ($derivative === null) {
                     continue;
                 }
-                // The bytes first: a row deleted while its file survives
-                // leaves the bytes on disk with nothing pointing at them.
-                if (!$payloads->remove($derivative)) {
+                // Stage before dropping the row, so a failed move keeps
+                // the row and a later database rollback restores the file.
+                if (!MediaArchiveDeletion::stage($payloads->pathFor($derivative))) {
                     $survivors[] = $derivative->id;
                     continue;
                 }
@@ -290,21 +290,34 @@ final class MediaDerivativeService
      * render from another producer, and a failed text extraction is no
      * reason to take those with it.
      *
-     * A file the filesystem refuses to unlink keeps its row — and its join
-     * row — so the bytes keep an owner instead of becoming an orphan on
-     * disk. The join row matters as much: without it the derivative
-     * resurfaces as a stray top-level library asset.
+     * A file the filesystem refuses to stage keeps its row and join row, so
+     * the bytes keep an owner instead of becoming an orphan on disk. The
+     * join row matters as much: without it the derivative resurfaces as a
+     * stray top-level library asset.
      */
     private function discardEmptyDerivative(MediaAsset $derivative): void
     {
-        if (!$this->payloads->remove($derivative)) {
-            return;
-        }
+        MediaArchiveDeletion::transaction(function () use ($derivative): void {
+            $id = (string) $derivative->id;
+            MediaAssetRowLock::acquire($id);
+            $locked = MediaAsset::query()->whereKey($id)->lockForUpdate()->first();
+            if ($locked === null) {
+                return;
+            }
 
-        MediaDerivative::query()
-            ->where('derivative_id', $derivative->id)
-            ->delete();
-        $derivative->delete();
+            $path = $this->payloads->pathFor($locked);
+            if (($path !== null && MediaArchiveDeletion::hasPendingStage($path))
+                || trim($this->payloads->read($locked)) !== ''
+                || !MediaArchiveDeletion::stage($path)
+            ) {
+                return;
+            }
+
+            MediaDerivative::query()
+                ->where('derivative_id', $locked->id)
+                ->delete();
+            $locked->delete();
+        }, reportCleanupFailure: false);
     }
 
     /**
@@ -658,16 +671,33 @@ final class MediaDerivativeService
      */
     private function refresh(MediaAsset $existing, DerivativeOutput $output): MediaAsset
     {
-        $existing->mime_type = $output->mime;
-        $existing->media_type = MediaType::fromMime($output->mime)->value;
-        $existing->byte_size = strlen($output->bytes);
-        $existing->width = $output->width;
-        $existing->height = $output->height;
-        $existing->duration_seconds = $output->durationSeconds;
-        $existing->updated_at = Carbon::now();
-        $this->rewriteStoredBytes($existing, $output->bytes);
-        $existing->save();
-        return $existing;
+        return Capsule::connection()->transaction(function () use ($existing, $output): MediaAsset {
+            $id = (string) $existing->id;
+            MediaAssetRowLock::acquire($id);
+            $locked = MediaAsset::query()->whereKey($id)->lockForUpdate()->first();
+            if ($locked === null) {
+                throw new MediaArchiveException('Cannot refresh a derivative that no longer exists.');
+            }
+
+            if ($locked->storage_mode === 'local') {
+                $path = $this->payloads->pathFor($locked);
+                if ($path !== null && MediaArchiveDeletion::hasPendingStage($path)) {
+                    throw new MediaArchiveException('Cannot refresh a derivative while its payload is staged for deletion.');
+                }
+            }
+
+            $locked->mime_type = $output->mime;
+            $locked->media_type = MediaType::fromMime($output->mime)->value;
+            $locked->byte_size = strlen($output->bytes);
+            $locked->width = $output->width;
+            $locked->height = $output->height;
+            $locked->duration_seconds = $output->durationSeconds;
+            $locked->updated_at = Carbon::now();
+            $this->rewriteStoredBytes($locked, $output->bytes);
+            $locked->save();
+
+            return $locked;
+        });
     }
 
     /**

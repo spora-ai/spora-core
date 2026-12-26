@@ -5,6 +5,10 @@ declare(strict_types=1);
 namespace Tests\Feature\MediaArchive;
 
 use Carbon\Carbon;
+use Illuminate\Database\Capsule\Manager as Capsule;
+use Illuminate\Database\Events\TransactionCommitting;
+use Illuminate\Events\Dispatcher;
+use RuntimeException;
 use Spora\Core\Paths;
 use Spora\Core\SecurityManager;
 use Spora\Models\MediaAsset;
@@ -14,8 +18,12 @@ use Spora\Services\DatabaseAssetStore;
 use Spora\Services\LocalAssetStore;
 use Spora\Services\MediaArchive\DerivativeOutput;
 use Spora\Services\MediaArchive\DerivativePayloadStore;
+use Spora\Services\MediaArchive\MediaArchiveDeletion;
+use Spora\Services\MediaArchive\MediaArchiveException;
 use Spora\Services\MediaArchive\MediaArchiveRetention;
+use Spora\Services\MediaArchive\MediaArchiveService;
 use Spora\Services\MediaArchive\MediaDerivativeProducerDiscovery;
+use TestDatabaseFactory;
 use Tests\Support\MediaArchiveTestSupport;
 
 /**
@@ -240,6 +248,88 @@ describe('local-mode derivative storage', function (): void {
         expect(derivLocalFiles())->toHaveCount(2);
     })->skip(!extension_loaded('gd') && !extension_loaded('imagick'), 'needs GD or Imagick');
 
+    test('a re-render refuses a derivative whose payload is staged for deletion', function (): void {
+        $store = derivLocalStore();
+        $derivatives = MediaArchiveTestSupport::buildDerivativeService($store);
+        $payloads = derivLocalPayloads();
+        $parent = derivLocalParent($store);
+        $first = $derivatives->create(
+            parent: $parent,
+            output: new DerivativeOutput('original derivative bytes', 'application/pdf'),
+            format: 'pdf',
+            producerPlugin: 'rollback-test',
+            producerOperation: 'render',
+        );
+        $path = $payloads->pathFor($first);
+        expect($path)->not->toBeNull();
+        $oldBytes = $payloads->read($first);
+
+        try {
+            MediaArchiveDeletion::transaction(function () use ($derivatives, $parent, $path): void {
+                expect(MediaArchiveDeletion::stage($path))->toBeTrue();
+                $derivatives->create(
+                    parent: $parent,
+                    output: new DerivativeOutput('replacement bytes', 'application/pdf'),
+                    format: 'pdf',
+                    producerPlugin: 'rollback-test',
+                    producerOperation: 'render',
+                );
+            });
+            test()->fail('Expected staged derivative refresh to be refused.');
+        } catch (MediaArchiveException $exception) {
+            expect($exception->getMessage())->toContain('staged for deletion');
+        }
+
+        $restored = MediaAsset::query()->findOrFail((string) $first->id);
+        expect($payloads->read($restored))->toBe($oldBytes)
+            ->and($restored->byte_size)->toBe(strlen($oldBytes));
+    });
+
+    test('empty text cleanup preserves a staged nonempty derivative on rollback', function (): void {
+        $store = derivLocalStore();
+        $derivatives = MediaArchiveTestSupport::buildDerivativeService($store);
+        $payloads = derivLocalPayloads();
+        $parent = derivLocalParent($store);
+        $bytes = 'This attachment still has searchable text.';
+        $reference = $store->store($bytes, mime: 'text/markdown', filename: 'source.md');
+        $derivativeId = testGenerateUuidV4();
+        $derivative = MediaAsset::create([
+            'id' => $derivativeId,
+            'asset_url' => MediaArchiveService::OPAQUE_ASSET_URL_PREFIX . $derivativeId . '.md',
+            'storage_mode' => $reference->mode,
+            'media_type' => 'text',
+            'mime_type' => 'text/markdown',
+            'byte_size' => strlen($bytes),
+            'asset_token' => $reference->token,
+            'filename' => 'source.md',
+            'migrated_from_inline_data_url' => false,
+        ]);
+        MediaDerivative::create([
+            'id' => testGenerateUuidV4(),
+            'parent_id' => $parent->id,
+            'derivative_id' => $derivative->id,
+            'format' => 'md',
+            'producer_plugin' => 'rollback-test',
+            'producer_operation' => 'extract',
+        ]);
+        $path = $payloads->pathFor($derivative);
+        expect($path)->not->toBeNull();
+
+        try {
+            MediaArchiveDeletion::transaction(function () use ($derivatives, $parent, $path): void {
+                expect(MediaArchiveDeletion::stage($path))->toBeTrue();
+                expect($derivatives->ensureTextDerivative($parent))->toBeNull();
+                throw new RuntimeException('rollback staged derivative test');
+            }, reportCleanupFailure: false);
+        } catch (RuntimeException $exception) {
+            expect($exception->getMessage())->toBe('rollback staged derivative test');
+        }
+
+        $restored = MediaAsset::query()->findOrFail((string) $derivative->id);
+        expect($payloads->read($restored))->toBe($bytes)
+            ->and(MediaDerivative::query()->where('derivative_id', $derivative->id)->exists())->toBeTrue();
+    });
+
     test('deleting the parent unlinks the derivative bytes', function (): void {
         $store = derivLocalStore();
         $derivatives = MediaArchiveTestSupport::buildDerivativeService($store);
@@ -296,6 +386,73 @@ describe('the temp sweep takes the derivative with it', function (): void {
 
         return [$userId, $agentId];
     }
+
+    test('retention continues sweeping after one staged payload cleanup fails', function (): void {
+        $probe = $GLOBALS['derivLocalDir'] . '/permission-probe';
+        mkdir($probe, 0500);
+        $canWrite = is_writable($probe);
+        rmdir($probe);
+        if ($canWrite) {
+            $this->markTestSkipped('This process can remove files in a read-only directory.');
+        }
+
+        $store = derivLocalStore();
+        $payloads = derivLocalPayloads();
+        [$userId, $agentId] = derivLocalTempOwner();
+        $first = derivLocalParent($store);
+        $second = derivLocalParent($store);
+        $newest = derivLocalParent($store);
+        $first->created_at = Carbon::now()->subMinutes(2);
+        $second->created_at = Carbon::now()->subMinute();
+        foreach ([$first, $second, $newest] as $asset) {
+            $asset->is_temporary = true;
+            $asset->user_id = $userId;
+            $asset->agent_id = $agentId;
+            $asset->save();
+        }
+
+        $firstPath = (string) $payloads->pathFor($first);
+        $secondPath = (string) $payloads->pathFor($second);
+        $stageDirectory = dirname($firstPath) . '/.pending-delete-' . hash('sha256', basename($firstPath));
+        $stagedPath = $stageDirectory . '/' . basename($firstPath);
+
+        $connection = Capsule::connection();
+        $connection->commit();
+        TestDatabaseFactory::markWorkerDbDirty();
+        $previousDispatcher = $connection->getEventDispatcher();
+        $dispatcher = new Dispatcher();
+        $connection->setEventDispatcher($dispatcher);
+        $dispatcher->listen(TransactionCommitting::class, static function () use ($stageDirectory): void {
+            if (is_dir($stageDirectory)) {
+                chmod($stageDirectory, 0500);
+            }
+        });
+
+        try {
+            $deleted = (new MediaArchiveRetention())->enforceTempRetention($userId, $agentId, (string) $newest->id);
+
+            expect($deleted)->toBe(2)
+                ->and(MediaAsset::query()->whereKey($first->id)->exists())->toBeFalse()
+                ->and(MediaAsset::query()->whereKey($second->id)->exists())->toBeFalse()
+                ->and(MediaAsset::query()->whereKey($newest->id)->exists())->toBeTrue()
+                ->and(file_get_contents($stagedPath))->toBe(derivLocalPngBytes())
+                ->and(is_file($secondPath))->toBeFalse();
+        } finally {
+            if (is_dir($stageDirectory)) {
+                chmod($stageDirectory, 0700);
+                if (is_file($stagedPath)) {
+                    unlink($stagedPath);
+                }
+                rmdir($stageDirectory);
+            }
+            if ($previousDispatcher === null) {
+                $connection->unsetEventDispatcher();
+            } else {
+                $connection->setEventDispatcher($previousDispatcher);
+            }
+            $connection->beginTransaction();
+        }
+    });
 
     test('the sweep removes a temp parent with no orphan derivative row and no orphan file', function (): void {
         // Derivatives inherit `is_temporary`, and ingest mints the `md`
