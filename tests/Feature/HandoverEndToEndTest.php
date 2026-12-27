@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use Fiber;
 use Mockery;
 use Psr\Log\NullLogger;
+use RuntimeException;
 use Spora\Agents\Orchestrator;
 use Spora\Agents\OrchestratorConfig;
 use Spora\Agents\OrchestratorInterface;
@@ -17,6 +18,7 @@ use Spora\Drivers\OpenAICompatibleDriver;
 use Spora\Drivers\ValueObjects\LLMResponse;
 use Spora\Drivers\ValueObjects\ToolCall as DriverToolCall;
 use Spora\Http\AgentTransferController;
+use Spora\Metering\UsageDecision;
 use Spora\Models\Agent;
 use Spora\Models\AgentTool;
 use Spora\Models\AgentToolOperationOverride;
@@ -206,7 +208,7 @@ function handoverE2eBuildOrchestrator(
 
 describe('SubAgentTool end-to-end (orchestrator + service + DB)', function (): void {
 
-    it('protects the prepared tool context during an ownership transfer', function (bool $abort, bool $restart, bool $metered): void {
+    it('protects the prepared tool context during an ownership transfer', function (bool $abort, bool $restart, bool $metered, ?string $failure = null): void {
         $seed = handoverE2eSeedAgents();
         $source = $seed['sourceAgentId'];
         $target = $seed['targetAgentId'];
@@ -269,12 +271,21 @@ describe('SubAgentTool end-to-end (orchestrator + service + DB)', function (): v
             $orchestrator->abort($active->id);
             $transfers->transferAgent($source, $destination, $seed['userId']);
             if ($restart) {
-                // Simulate a new claim before the old worker resumes. Status alone now matches.
-                Task::whereKey($active->id)->update(['status' => 'RUNNING']);
+                $orchestrator->continue($active->id, 'New owner continues');
+                Task::whereKey($active->id)->where('status', 'QUEUED')->update(['status' => 'RUNNING']);
             }
-            $tick->resume();
+            if ($failure === 'driver') {
+                $tick->throw(new RuntimeException('Driver setup failed on the old turn.'));
+            } else {
+                if ($failure === 'meter' && $meter !== null) {
+                    $meter->decisionSequence = [new UsageDecision('Old owner is out of credits.')];
+                }
+                $tick->resume();
+            }
             expect($driver->callCount)->toBe(0)
-                ->and($active->fresh()->status)->toBe($restart ? 'RUNNING' : 'ABORTED');
+                ->and($active->fresh()->status)->toBe($restart ? 'RUNNING' : 'ABORTED')
+                ->and($active->fresh()->error_code)->toBeNull()
+                ->and($active->fresh()->failure_reason)->toBeNull();
             if ($meter !== null) {
                 expect($meter->llmUsage)->toBeEmpty();
             }
@@ -292,6 +303,65 @@ describe('SubAgentTool end-to-end (orchestrator + service + DB)', function (): v
         'completed turn' => [false, false, false],
         'aborted before dispatch' => [true, false, false],
         'reclaimed by the new owner with metering' => [true, true, true],
+        'late driver setup error after the new owner claims the task' => [true, true, false, 'driver'],
+        'late usage denial after the new owner claims the task' => [true, true, true, 'meter'],
+    ]);
+
+    it('blocks a transfer after abort until the model call releases the turn', function (bool $fails, bool $resumeTask = false): void {
+        $seed = handoverE2eSeedAgents();
+        $source = $seed['sourceAgentId'];
+        $principalService = new PrincipalService(new PrincipalResolver());
+        $group = (new GroupService($principalService))->createGroup($seed['userId'], 'Receiving group');
+        $destination = $principalService->ensureGroupPrincipal($group->id)->id;
+        $transfers = new AgentPrincipalService($principalService);
+        $controller = new AgentTransferController(bootAuthLayer(), $transfers, new AgentFavoriteService(new AgentService()));
+        simulateLoggedInSession($seed['userId'], 'handover@example.com');
+        $request = new Request([], [], ['id' => $source], [], [], [], json_encode(['principal_id' => $destination]));
+
+        $driver = new HandoverE2eScriptedDriver(new LLMResponse('Old result.', [], 5, 3, 'cmp_old_turn'));
+        $driver->beforeComplete = static function () use ($fails): void {
+            Fiber::suspend();
+            if ($fails) {
+                throw new RuntimeException('The old model call failed.');
+            }
+        };
+        $factory = new class ($driver) extends DriverFactory {
+            public function __construct(private readonly HandoverE2eScriptedDriver $driver) {}
+
+            public function makeFromAgent(Agent $agent): LLMDriverInterface
+            {
+                return $this->driver;
+            }
+        };
+        $orchestrator = new Orchestrator($factory, new OrchestratorConfig());
+        $task = $orchestrator->start($source, 'Old turn');
+        $tick = new Fiber(static fn() => claimAndTick($orchestrator, $task->id));
+        $tick->start();
+        expect($tick->isSuspended())->toBeTrue();
+        $orchestrator->abort($task->id);
+        $response = $controller->transferPrincipal($request);
+        expect($response->getStatusCode())->toBe(409)
+            ->and(json_decode($response->getContent(), true)['error']['code'])->toBe('AGENT_BUSY')
+            ->and($task->fresh()->principal_id)->toBe($task->principal_id);
+
+        if ($resumeTask) {
+            $orchestrator->continue($task->id, 'Continue under the same owner');
+            Task::whereKey($task->id)->where('status', 'QUEUED')->update(['status' => 'RUNNING']);
+        }
+        $tick->resume();
+        expect($task->fresh()->status)->toBe($resumeTask ? 'RUNNING' : 'ABORTED')
+            ->and($task->fresh()->error_code)->toBeNull()
+            ->and(TaskHistory::where('task_id', $task->id)->where('role', 'assistant')->exists())->toBeFalse();
+        if ($resumeTask) {
+            $orchestrator->abort($task->id);
+        }
+        expect($controller->transferPrincipal($request)->getStatusCode())->toBe(200)
+            ->and((int) $task->fresh()->principal_id)->toBe((int) $destination);
+    })->with([
+        'provider returns' => [false],
+        'provider throws' => [true],
+        'provider returns after the same owner resumes' => [false, true],
+        'provider throws after the same owner resumes' => [true, true],
     ]);
 
     it('full happy-path: the handover delegates in the background and the source ends on its own words', function (): void {

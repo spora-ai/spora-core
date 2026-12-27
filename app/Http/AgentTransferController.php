@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Spora\Http;
 
 use JsonException;
+use OpenApi\Attributes as OA;
 use RuntimeException;
 use Spora\Auth\AuthService;
 use Spora\Drivers\DriverFactory;
@@ -53,13 +54,36 @@ final class AgentTransferController
         private readonly ?AgentPictureService $pictureService = null,
     ) {}
 
-    /**
-     * POST /api/v1/agents/{id}/transfer
-     *
-     * Body: { "principal_id": int }
-     *
-     * A running task blocks an ownership change (409) until its turn ends.
-     */
+    #[OA\Post(
+        path: '/api/v1/agents/{id}/transfer',
+        tags: ['Agents'],
+        summary: 'Transfer Agent Ownership',
+        description: 'Transfers an agent to the target principal. Selecting the current principal keeps the agent’s ownership.',
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['principal_id'],
+                properties: [
+                    new OA\Property(property: 'principal_id', type: 'integer'),
+                ],
+                type: 'object',
+            ),
+        ),
+        responses: [
+            new OA\Response(
+                response: 200,
+                description: 'Ownership transferred, or no change when principal_id is already the current principal.',
+            ),
+            new OA\Response(
+                response: 409,
+                description: 'AGENT_BUSY. A running task or an earlier turn that is still finishing after an abort prevents the ownership change. Retry after execution has stopped.',
+            ),
+            new OA\Response(
+                response: 'default',
+                description: 'JSON error envelope with error.code and error.message.',
+            ),
+        ],
+    )]
     public function transferPrincipal(Request $request): JsonResponse
     {
         // {id} comes through the route as a request attribute. Reading

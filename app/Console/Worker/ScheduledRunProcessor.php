@@ -251,7 +251,7 @@ final class ScheduledRunProcessor
             // Mirror TaskController::tick's exception path: flip to FAILED,
             // clear the lease, publish Mercure for the caller's UI.
             if ($task !== null) {
-                Task::where('id', $task->id)
+                $updated = $task->matchingExecution()
                     ->where('status', 'RUNNING')
                     ->update([
                         'status'           => 'FAILED',
@@ -261,11 +261,13 @@ final class ScheduledRunProcessor
                         'lease_owner'      => null,
                         'lease_expires_at' => null,
                     ]);
-                $this->mercure->publishForPrincipal($task->id, $task->principalOwnerId(), [
-                    'task_id'    => $task->id,
-                    'status'     => 'FAILED',
-                    'error_code' => 'UNKNOWN',
-                ]);
+                if ($updated > 0 || $task->matchingExecution()->where('status', 'FAILED')->exists()) {
+                    $this->mercure->publishForPrincipal($task->id, $task->principalOwnerId(), [
+                        'task_id'    => $task->id,
+                        'status'     => 'FAILED',
+                        'error_code' => 'UNKNOWN',
+                    ]);
+                }
             }
 
             // Symmetric with server-mode failure: mark SKIPPED, queue next

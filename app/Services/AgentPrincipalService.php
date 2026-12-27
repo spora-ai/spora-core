@@ -61,7 +61,12 @@ final class AgentPrincipalService implements AgentPrincipalServiceInterface
             // ownership changes (post-0073 schema split).
             Capsule::table('tasks')
                 ->where('agent_id', $agent->id)
-                ->update(['principal_id' => $targetPrincipalId]);
+                ->where('principal_id', '!=', $targetPrincipalId)
+                ->update([
+                    'principal_id' => $targetPrincipalId,
+                    // A round trip back to the original owner still invalidates its old work.
+                    'execution_revision' => Capsule::raw('execution_revision + 1'),
+                ]);
 
             // After a successful transfer the agent's principal_id may
             // have changed; any per-agent override on SubAgentTool holds

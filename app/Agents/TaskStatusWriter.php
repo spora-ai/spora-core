@@ -88,6 +88,7 @@ final class TaskStatusWriter
         // in place.
         $this->writeTransition($task, $targetStatus, $data, [
             'step_count'       => 0,
+            'execution_revision' => $task->execution_revision + 1,
             'user_prompt'      => Utf8Sanitizer::scrubString($newPrompt),
             'max_steps'        => $additionalSteps !== null ? $additionalSteps : $task->max_steps,
             'retry_of_task_id' => null,

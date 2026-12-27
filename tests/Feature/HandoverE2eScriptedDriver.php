@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use Closure;
 use Spora\Drivers\LLMDriverInterface;
 use Spora\Drivers\ValueObjects\LLMRequest;
 use Spora\Drivers\ValueObjects\LLMResponse;
@@ -21,6 +22,8 @@ final class HandoverE2eScriptedDriver implements LLMDriverInterface
 
     public int $callCount = 0;
     public LLMRequest $lastRequest;
+    /** @var (Closure(): void)|null */
+    public ?Closure $beforeComplete = null;
 
     public function __construct(LLMResponse ...$responses)
     {
@@ -29,6 +32,7 @@ final class HandoverE2eScriptedDriver implements LLMDriverInterface
 
     public function complete(LLMRequest $request): LLMResponse
     {
+        $this->beforeComplete?->__invoke();
         $this->lastRequest = $request;
         $this->callCount++;
         $idx = min($this->callCount - 1, count($this->responses) - 1);

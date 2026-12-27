@@ -132,6 +132,7 @@ final class TaskRunCommand extends Command
         $output->writeln(sprintf('<info>Processing task %d...</info>', $taskId));
 
         // Notification is sent by Orchestrator.tick() — do not duplicate here.
+        $claim = $task->matchingExecution();
         try {
             // The loop runs only while the task is RUNNING. A task that
             // pauses for approval (PENDING_APPROVAL) is quiescent —
@@ -139,17 +140,15 @@ final class TaskRunCommand extends Command
             // re-queues the task, so the daemon picks it up with a fresh
             // child. Continuing to loop here would spin a core at 100% for
             // as long as the task waits for a human.
-            while ($task->status === 'RUNNING') {
+            while ($task?->status === 'RUNNING') {
                 $orchestrator->tick($task->id);
-                $task->refresh();
+                $task = (clone $claim)->first();
             }
         } catch (Throwable $e) {
-            $task->refresh();
-            if ($task->status !== 'FAILED') {
-                $task->status = 'FAILED';
-                $task->failure_reason = Utf8Sanitizer::scrubString($e->getMessage());
-                $task->save();
-            }
+            $claim->where('status', 'RUNNING')->update([
+                'status' => 'FAILED',
+                'failure_reason' => Utf8Sanitizer::scrubString($e->getMessage()),
+            ]);
             // Notification is sent by Orchestrator.tick() catch block — do not duplicate here.
             $output->writeln(sprintf(
                 '<error>Task %d failed with: %s</error>',
@@ -159,7 +158,7 @@ final class TaskRunCommand extends Command
             return Command::FAILURE;
         }
 
-        $finalStatus = $task->status;
+        $finalStatus = $task?->status ?? 'ABORTED';
         $output->writeln(sprintf(
             '<info>Task %d finished with status: %s</info>',
             $task->id,

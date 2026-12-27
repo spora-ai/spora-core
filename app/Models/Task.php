@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Spora\Models;
 
 use DateTimeInterface;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -24,6 +25,7 @@ use Throwable;
  * @property string      $user_prompt
  * @property string|null $final_response
  * @property int         $step_count
+ * @property int         $execution_revision
  * @property int         $max_steps
  * @property string|null $effort
  * @property string|null $pending_state
@@ -83,6 +85,7 @@ final class Task extends Model
     /** @var array<string, string> */
     protected $casts = [
         'step_count'       => 'integer',
+        'execution_revision' => 'integer',
         'max_steps'        => 'integer',
         'retry_count'      => 'integer',
         'retry_of_task_id' => 'integer',
@@ -128,6 +131,15 @@ final class Task extends Model
     public function principalOwnerId(): int
     {
         return (int) $this->principal_id;
+    }
+
+    /** @return Builder<self> Fence writes from an older turn, owner, or worker claim. */
+    public function matchingExecution(): Builder
+    {
+        return self::query()->whereKey($this->id)
+            ->where('principal_id', $this->principal_id)
+            ->where('execution_revision', $this->execution_revision)
+            ->where('lease_owner', $this->lease_owner);
     }
 
     /**

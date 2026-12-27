@@ -43,14 +43,16 @@ final class ContextWindowRecovery
                 ? "Context window too small ({$actualLimit} tokens). The model cannot process this request even without any conversation history. Try a model with a larger context window (e.g., 128K+ tokens) or reduce the system prompt length."
                 : "Context window too small for the current prompt. The model cannot process this request even without any conversation history. Try a model with a larger context window (e.g., 128K+ tokens) or reduce the system prompt length.";
 
-            Task::where('id', $taskId)->where('status', 'RUNNING')->update([
+            $updated = $task->matchingExecution()->where('status', 'RUNNING')->update([
                 'status'         => 'FAILED',
                 'failure_reason' => $originalError->getMessage(),
                 'error_code'     => 'CONTEXT_WINDOW_FIRST_TURN',
                 'error_message' => $msg,
             ]);
 
-            $this->notificationService?->notifyTaskFailed(Task::find($taskId));
+            if ($updated > 0) {
+                $this->notificationService?->notifyTaskFailed($task->matchingExecution()->where('status', 'FAILED')->first());
+            }
             throw $originalError;
         }
 
