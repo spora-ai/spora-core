@@ -424,10 +424,10 @@ describe('refresh() rewrites the bytes', function (): void {
         expect($second->id)->toBe($first->id);
         // One row, not two.
         expect(MediaDerivative::query()->where('parent_id', $parent->id)->count())->toBe(1);
-        // The on-disk file is overwritten in place — a fresh token would
-        // orphan the previous file on every re-render.
-        expect($second->asset_token)->toBe($first->asset_token);
-        expect(file_get_contents($firstPath))->toBe($v2);
+        $secondPath = (new Paths(BASE_PATH))->storage('assets') . '/' . $second->asset_token . '.md';
+        expect($second->asset_url)->toBe($first->asset_url)
+            ->and(file_get_contents($firstPath))->toBe($v1)
+            ->and(file_get_contents($secondPath))->toBe($v2);
         expect((int) $second->byte_size)->toBe(strlen($v2));
     });
 

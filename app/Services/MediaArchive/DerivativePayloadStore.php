@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Spora\Services\MediaArchive;
 
+use Illuminate\Database\Capsule\Manager as Capsule;
+use LogicException;
 use Spora\Models\MediaAsset;
 use Spora\Services\LocalAssetStore;
 
@@ -73,6 +75,41 @@ final readonly class DerivativePayloadStore
         $this->withSuppressedWarnings(static function () use ($path, $bytes): void {
             file_put_contents($path, $bytes, LOCK_EX);
         });
+    }
+
+    /**
+     * Write a new local version while the derivative row is locked. The
+     * caller persists the new token and metadata in the same transaction.
+     */
+    public function replaceLocal(MediaAsset $derivative, string $bytes, ?string $previousPath): void
+    {
+        $connection = Capsule::connection();
+        $derivative->asset_token = bin2hex(random_bytes(16));
+        $path = $this->pathFor($derivative);
+        if ($path === null || $connection->transactionLevel() === 0) {
+            throw new LogicException('A local derivative replacement requires an active transaction.');
+        }
+
+        $stream = $this->withSuppressedWarnings(static fn() => fopen($path, 'xb'));
+        if (!is_resource($stream)) {
+            throw new MediaArchiveException('Could not write the replacement derivative payload.');
+        }
+
+        try {
+            $connection->afterRollBack(static fn() => MediaArchiveDeletion::discardUnreferencedPayload($path));
+            $stored = $this->withSuppressedWarnings(static fn(): bool => fwrite($stream, $bytes) === strlen($bytes)
+                && fflush($stream)
+                && chmod($path, 0644)); // NOSONAR - local assets may be served by a different user, see LocalAssetStore.
+            if (!$stored) {
+                throw new MediaArchiveException('Could not write the replacement derivative payload.');
+            }
+        } finally {
+            fclose($stream);
+        }
+
+        if ($previousPath !== null) {
+            $connection->afterCommit(static fn() => MediaArchiveDeletion::discardUnreferencedPayload($previousPath));
+        }
     }
 
     /**
