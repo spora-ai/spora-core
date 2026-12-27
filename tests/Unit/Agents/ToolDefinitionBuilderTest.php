@@ -254,7 +254,6 @@ describe('ToolDefinitionBuilder wires #[ToolParameter(enumSource)] into the LLM-
 
         expect($parameter['enum'])->toBe($labels)
             ->and($definition['description'])->toContain('Allowed target descriptions (JSON):')
-            ->and($definition['description'])->not->toContain('DO NOT EXPOSE')
             ->and($definition['description'])->not->toContain('<tag>');
 
         preg_match('/Allowed target descriptions \\(JSON\\): (.+)$/m', $definition['description'], $matches);

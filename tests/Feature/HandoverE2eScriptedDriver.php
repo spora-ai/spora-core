@@ -20,6 +20,7 @@ final class HandoverE2eScriptedDriver implements LLMDriverInterface
     private array $responses;
 
     public int $callCount = 0;
+    public LLMRequest $lastRequest;
 
     public function __construct(LLMResponse ...$responses)
     {
@@ -28,6 +29,7 @@ final class HandoverE2eScriptedDriver implements LLMDriverInterface
 
     public function complete(LLMRequest $request): LLMResponse
     {
+        $this->lastRequest = $request;
         $this->callCount++;
         $idx = min($this->callCount - 1, count($this->responses) - 1);
         return $this->responses[$idx];

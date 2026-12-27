@@ -391,6 +391,7 @@
     "Test email sent successfully.": "Test email sent successfully.",
     "That folder does not exist.": "That folder does not exist.",
     "The agent does not belong to the target principal.": "The agent does not belong to the target principal.",
+    "The agent has a running task. Retry the transfer when it finishes.": "The agent has a running task. Retry the transfer when it finishes.",
     "The agent has no resolvable owner.": "The agent has no resolvable owner.",
     "The asset has no principal, so it cannot be filed in a media folder.": "The asset has no principal, so it cannot be filed in a media folder.",
     "The authentication code is invalid.": "The authentication code is invalid.",

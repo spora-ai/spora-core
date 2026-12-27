@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Spora\Metering;
 
+use Closure;
 use Psr\Log\LoggerInterface;
 use Spora\Drivers\DriverFactory;
 use Spora\Drivers\ValueObjects\LLMRequest;
@@ -40,14 +41,17 @@ final class LlmCallRunner
     }
 
     /**
+     * @param (Closure(): void)|null $beforeDispatch May veto a prepared turn after driver and meter setup.
      * @throws UsageLimitExceededException  The meter returned a hard decision.
      */
-    public function complete(Task $task, Agent $agent, LLMRequest $request): LLMResponse
+    public function complete(Task $task, Agent $agent, LLMRequest $request, ?Closure $beforeDispatch = null): LLMResponse
     {
         // Without a meter the request goes out exactly as it did before,
         // and the driver is not even asked for its provider and model.
         if (!$this->guard->isActive()) {
-            return $this->driverFactory->makeFromAgent($agent)->complete($request);
+            $driver = $this->driverFactory->makeFromAgent($agent);
+            $beforeDispatch?->__invoke();
+            return $driver->complete($request);
         }
 
         [$driver, $config] = $this->driverFactory->makeFromAgentWithConfig($agent);
@@ -66,6 +70,7 @@ final class LlmCallRunner
         }
 
         try {
+            $beforeDispatch?->__invoke();
             $response = $driver->complete($request);
         } catch (Throwable $e) {
             $this->guard->cancelReservation($context);

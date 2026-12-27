@@ -14,6 +14,7 @@ use Spora\Services\AgentPictures\AgentPictureService;
 use Spora\Services\AgentPrincipalServiceInterface;
 use Spora\Services\AgentResource;
 use Spora\Services\AgentResourceContext;
+use Spora\Services\Exceptions\AgentBusyException;
 use Spora\Services\Exceptions\UnauthorizedTransferException;
 use Spora\Services\ToolIconResolver;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -56,10 +57,7 @@ final class AgentTransferController
      *
      * Body: { "principal_id": int }
      *
-     * The 409 conflict response is reserved for
-     * `PrincipalHasDependentsException`; here, the only failure modes
-     * are 403 (caller does not control source/target) and 404 (agent
-     * or target principal not found).
+     * A running task blocks an ownership change (409) until its turn ends.
      */
     public function transferPrincipal(Request $request): JsonResponse
     {
@@ -160,6 +158,8 @@ final class AgentTransferController
     {
         try {
             return $this->principalService->transferAgent($agentId, $targetPrincipalId, $callerUserId);
+        } catch (AgentBusyException $e) {
+            return $this->error('AGENT_BUSY', $e->getMessage(), Response::HTTP_CONFLICT);
         } catch (UnauthorizedTransferException $e) {
             return $this->forbidden('FORBIDDEN', $e->getMessage());
         } catch (\Spora\Services\Exceptions\AgentAdmissionDeniedException $e) {

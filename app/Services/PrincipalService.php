@@ -9,6 +9,7 @@ use PDOException;
 use Spora\Models\Agent;
 use Spora\Models\Group;
 use Spora\Models\Principal;
+use Spora\Services\Exceptions\AgentBusyException;
 use Spora\Services\Exceptions\PrincipalMaterialisationException;
 use Spora\Services\Exceptions\TransferTargetNotFoundException;
 use Spora\Services\Exceptions\UnauthorizedTransferException;
@@ -137,6 +138,7 @@ final class PrincipalService
      * duration of the transaction so two parallel transfers cannot both
      * succeed against the same source principal.
      *
+     * @throws AgentBusyException When a task may still dispatch a request under the old principal.
      * @throws UnauthorizedTransferException When the caller controls neither side
      */
     public function transferAgent(int $agentId, int $targetPrincipalId, int $callerUserId): Agent
@@ -166,6 +168,7 @@ final class PrincipalService
                 }
 
                 if ($sourcePrincipalId !== $targetPrincipalId) {
+                    $this->lockTasksForTransfer($agentId);
                     $this->admission->authorize($targetPrincipalId, AgentAdmissionPolicy::TRANSFER_IN, $agentId);
                     $agent->principal_id = $targetPrincipalId;
                     $agent->save();
@@ -175,6 +178,18 @@ final class PrincipalService
             },
             $this->admission->attempts(),
         );
+    }
+
+    private function lockTasksForTransfer(int $agentId): void
+    {
+        // Lock queued rows too: a worker must not claim one between this
+        // check and the ownership update. A running tick may already have
+        // assembled its request, including the old owner's target descriptions.
+        $statuses = Capsule::table('tasks')->where('agent_id', $agentId)
+            ->orderBy('id')->lockForUpdate()->pluck('status');
+        if ($statuses->contains('RUNNING')) {
+            throw new AgentBusyException('The agent has a running task. Retry the transfer when it finishes.');
+        }
     }
 
     /**

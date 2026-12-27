@@ -375,6 +375,7 @@
   "Template payload is invalid.": "Die Nutzdaten der Vorlage sind ungültig.",
   "Test email sent successfully.": "Die Test-E-Mail wurde erfolgreich gesendet.",
   "That folder does not exist.": "Dieser Ordner existiert nicht.",
+  "The agent has a running task. Retry the transfer when it finishes.": "Der Agent bearbeitet gerade eine Aufgabe. Versuche die Übertragung erneut, sobald die Aufgabe abgeschlossen ist.",
   "The agent has no resolvable owner.": "Der Agent hat keinen auflösbaren Eigentümer.",
   "The agent does not belong to the target principal.": "Der Agent gehört nicht zum Ziel-Principal.",
   "The asset has no principal, so it cannot be filed in a media folder.": "Das Asset hat keinen Principal und kann daher keinem Medienordner zugeordnet werden.",

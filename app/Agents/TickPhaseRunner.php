@@ -7,6 +7,7 @@ namespace Spora\Agents;
 use Illuminate\Database\Capsule\Manager as Capsule;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
+use Spora\Agents\Exceptions\StaleTurnException;
 use Spora\Agents\ValueObjects\HistoryMessageContext;
 use Spora\Drivers\DriverFactory;
 use Spora\Drivers\ValueObjects\LLMRequest;
@@ -146,15 +147,15 @@ final class TickPhaseRunner
             throw $e;
         }
 
-        Task::where('id', $taskId)->increment('step_count');
-
         try {
             $response = $this->dispatchLlmRequest($context);
         } catch (UsageLimitExceededException $e) {
             $this->abortForUsageLimit($taskId, $e);
             return;
         } catch (Throwable $e) {
-            $this->handleTickFailure($taskId, $context, $e);
+            if (!$e instanceof StaleTurnException) {
+                $this->handleTickFailure($taskId, $context, $e);
+            }
             return;
         }
 
@@ -165,9 +166,9 @@ final class TickPhaseRunner
         // process the LLM response as if the task were still running
         // and call completeTaskWithResponse, flipping status back to
         // COMPLETED and discarding the abort.
-        $currentStatus = Task::where('id', $taskId)->value('status');
+        $currentStatus = Task::whereKey($taskId)->where('principal_id', $task->principal_id)->value('status');
         if ($currentStatus !== 'RUNNING') {
-            $this->logger?->info('Tick bailed — task was aborted while waiting on LLM', [
+            $this->logger?->info('Tick bailed — task was aborted or transferred while waiting on LLM', [
                 'task_id' => $taskId,
                 'status'  => $currentStatus,
             ]);
@@ -333,7 +334,25 @@ final class TickPhaseRunner
 
     private function dispatchLlmRequest(array $context): LLMResponse
     {
-        return $this->llmCallRunner->complete($context['task'], $context['agent'], $context['request']);
+        $task = $context['task'];
+        $active = Task::whereKey($task->id)->where('status', 'RUNNING')->where('principal_id', $task->principal_id);
+        if ((clone $active)->increment('step_count') === 0) {
+            throw new StaleTurnException();
+        }
+
+        // An abort can unblock a transfer while the driver or meter is
+        // being prepared. Discard the old request even if the new owner
+        // has already restarted the task.
+        return $this->llmCallRunner->complete(
+            $task,
+            $context['agent'],
+            $context['request'],
+            static function () use ($active): void {
+                if (!$active->exists()) {
+                    throw new StaleTurnException();
+                }
+            },
+        );
     }
 
     /**

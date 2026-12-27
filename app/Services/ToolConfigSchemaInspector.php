@@ -268,7 +268,8 @@ final class ToolConfigSchemaInspector
                 'agent' => $this->projectAgentIdList($value, $resolvedAgents, $toolClass === SubAgentTool::class),
                 'skill' => ['value' => $this->skillProjector?->project($value, $context) ?? []],
                 'raw'   => ['value' => is_array($value) ? array_values($value) : []],
-                default => ['value' => $value],
+                null    => ['value' => $value],
+                default => $this->projectAgentIdList($value, $resolvedAgents, false),
             };
         }
 

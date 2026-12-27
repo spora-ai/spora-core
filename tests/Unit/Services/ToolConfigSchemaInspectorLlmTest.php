@@ -55,6 +55,19 @@ it('projects descriptions only for allowed same-scope agents while keeping enum 
         'max_steps'    => 5,
         'is_active'    => true,
     ]);
+    $source = Agent::create([
+        'principal_id' => $groupPrincipal,
+        'name'         => 'Source',
+        'max_steps'    => 5,
+        'is_active'    => true,
+    ]);
+    Agent::create([
+        'principal_id' => $groupPrincipal,
+        'name'         => 'Unselected Same Scope Agent',
+        'description'  => 'DO NOT EXPOSE UNSELECTED METADATA',
+        'max_steps'    => 5,
+        'is_active'    => true,
+    ]);
     $foreign = Agent::create([
         'principal_id' => $userPrincipal,
         'name'         => 'Private Agent',
@@ -68,14 +81,13 @@ it('projects descriptions only for allowed same-scope agents while keeping enum 
         SubAgentTool::class,
         ['allowed_target_agents' => [$allowed->id, $foreign->id]],
         $userId,
-        agentId: $allowed->id,
+        agentId: $source->id,
     );
 
-    expect($result['allowed_target_agents']['value'])->toBe([
-        "Allowed Agent (#{$allowed->id})",
-        "#{$foreign->id}",
-    ])->and($result['allowed_target_agents']['descriptions'])->toBe([
-        "Allowed Agent (#{$allowed->id})" => 'Handles permitted work.',
+    expect($result['allowed_target_agents'])->toBe([
+        'label' => 'Allowed target agents',
+        'value' => ["Allowed Agent (#{$allowed->id})", "#{$foreign->id}"],
+        'descriptions' => ["Allowed Agent (#{$allowed->id})" => 'Handles permitted work.'],
     ]);
 });
 

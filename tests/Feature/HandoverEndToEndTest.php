@@ -4,14 +4,19 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use Fiber;
 use Mockery;
+use Psr\Log\NullLogger;
 use Spora\Agents\Orchestrator;
 use Spora\Agents\OrchestratorConfig;
 use Spora\Agents\OrchestratorInterface;
+use Spora\Core\SecurityManager;
 use Spora\Drivers\DriverFactory;
+use Spora\Drivers\LLMDriverInterface;
 use Spora\Drivers\OpenAICompatibleDriver;
 use Spora\Drivers\ValueObjects\LLMResponse;
 use Spora\Drivers\ValueObjects\ToolCall as DriverToolCall;
+use Spora\Http\AgentTransferController;
 use Spora\Models\Agent;
 use Spora\Models\AgentTool;
 use Spora\Models\AgentToolOperationOverride;
@@ -19,14 +24,24 @@ use Spora\Models\LLMDriverConfiguration;
 use Spora\Models\Task;
 use Spora\Models\TaskHistory;
 use Spora\Models\ToolCall as ToolCallModel;
+use Spora\Services\AgentFavoriteService;
+use Spora\Services\AgentPrincipalService;
 use Spora\Services\AgentService;
+use Spora\Services\GroupService;
 use Spora\Services\HandoverService;
 use Spora\Services\MercurePublisherInterface;
+use Spora\Services\PrincipalResolver;
+use Spora\Services\PrincipalService;
+use Spora\Services\SubAgentService;
 use Spora\Services\TaskCompactionServiceInterface;
 use Spora\Services\TaskService;
+use Spora\Services\ToolConfigOverrides;
+use Spora\Services\ToolConfigService;
 use Spora\Services\ToolConfigServiceInterface;
 use Spora\Tools\SubAgentTool;
+use Symfony\Component\HttpFoundation\Request;
 use Tests\Fixtures\StubInputTool;
+use Tests\Unit\Metering\StubUsageMeter;
 
 /**
  * End-to-end smoke test for the SubAgentTool feature, per the manual
@@ -191,6 +206,94 @@ function handoverE2eBuildOrchestrator(
 
 describe('SubAgentTool end-to-end (orchestrator + service + DB)', function (): void {
 
+    it('protects the prepared tool context during an ownership transfer', function (bool $abort, bool $restart, bool $metered): void {
+        $seed = handoverE2eSeedAgents();
+        $source = $seed['sourceAgentId'];
+        $target = $seed['targetAgentId'];
+        handoverE2eEnableTool($source);
+        Agent::whereKey($target)->update(['description' => 'Original owner only']);
+        $resolver = new PrincipalResolver();
+        $principals = new PrincipalService($resolver);
+        $group = (new GroupService($principals))->createGroup($seed['userId'], 'Receiving group');
+        $destination = (int) $principals->ensureGroupPrincipal($group->id)->id;
+        $config = new ToolConfigService(
+            new SecurityManager(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)),
+            new NullLogger(),
+            [SubAgentTool::class],
+            new ToolConfigOverrides(principalResolver: $resolver),
+        );
+        $config->putAgentOverride(SubAgentTool::class, $source, ['allowed_target_agents' => [$target]]);
+        $transfers = new AgentPrincipalService($principals, $config);
+        $controller = new AgentTransferController(
+            bootAuthLayer(),
+            $transfers,
+            new AgentFavoriteService(new AgentService()),
+        );
+        simulateLoggedInSession($seed['userId'], 'handover@example.com');
+        $request = new Request([], [], ['id' => $source], [], [], [], json_encode(['principal_id' => $destination]));
+
+        // Pause after the real tool definition has been assembled but before the driver receives it.
+        $driver = new HandoverE2eScriptedDriver(new LLMResponse('Done.', [], 5, 3, 'cmp_transfer'));
+        $factory = new class ($driver) extends DriverFactory {
+            public function __construct(private readonly HandoverE2eScriptedDriver $driver) {}
+
+            public function makeFromAgent(Agent $agent): LLMDriverInterface
+            {
+                // Building message history also resolves a driver, before the step starts.
+                if (Fiber::getCurrent() !== null && Task::where('agent_id', $agent->id)->where('step_count', '>', 0)->exists()) {
+                    Fiber::suspend();
+                }
+                return $this->driver;
+            }
+        };
+        $getOrchestrator = static fn(): Orchestrator => new Orchestrator($factory, new OrchestratorConfig());
+        $tool = new SubAgentTool(new HandoverService($getOrchestrator), new SubAgentService($getOrchestrator), $config);
+        $meter = $metered ? new StubUsageMeter() : null;
+        $orchestrator = new Orchestrator($factory, new OrchestratorConfig(
+            toolInstances: [$tool],
+            toolConfigService: $config,
+            usageMeter: $meter,
+        ));
+        $active = $orchestrator->start($source, 'First');
+        $queued = $orchestrator->start($source, 'Next');
+        $tick = new Fiber(static fn() => claimAndTick($orchestrator, $active->id));
+        $tick->start();
+        expect($tick->isSuspended())->toBeTrue();
+        $response = $controller->transferPrincipal($request);
+        expect($response->getStatusCode())->toBe(409)
+            ->and(json_decode($response->getContent(), true)['error']['code'])->toBe('AGENT_BUSY')
+            ->and(Agent::findOrFail($source)->principal_id)->toBe($active->principal_id)
+            ->and($queued->fresh()->principal_id)->toBe($active->principal_id)
+            ->and($driver->callCount)->toBe(0);
+        if ($abort) {
+            $orchestrator->abort($active->id);
+            $transfers->transferAgent($source, $destination, $seed['userId']);
+            if ($restart) {
+                // Simulate a new claim before the old worker resumes. Status alone now matches.
+                Task::whereKey($active->id)->update(['status' => 'RUNNING']);
+            }
+            $tick->resume();
+            expect($driver->callCount)->toBe(0)
+                ->and($active->fresh()->status)->toBe($restart ? 'RUNNING' : 'ABORTED');
+            if ($meter !== null) {
+                expect($meter->llmUsage)->toBeEmpty();
+            }
+        } else {
+            $tick->resume();
+            expect($active->fresh()->status)->toBe('COMPLETED')
+                ->and($driver->lastRequest->tools[0]['function']['description'])->toContain('Original owner only');
+            $transfers->transferAgent($source, $destination, $seed['userId']);
+        }
+        expect((int) $queued->fresh()->principal_id)->toBe($destination);
+        claimAndTick($orchestrator, $queued->id);
+        expect($driver->callCount)->toBe($abort ? 1 : 2)
+            ->and($driver->lastRequest->tools[0]['function']['description'])->not->toContain('Original owner only');
+    })->with([
+        'completed turn' => [false, false, false],
+        'aborted before dispatch' => [true, false, false],
+        'reclaimed by the new owner with metering' => [true, true, true],
+    ]);
+
     it('full happy-path: the handover delegates in the background and the source ends on its own words', function (): void {
         $seed   = handoverE2eSeedAgents();
         $userId = $seed['userId'];
@@ -264,7 +367,7 @@ describe('SubAgentTool end-to-end (orchestrator + service + DB)', function (): v
         // detail API and includes new_task_id + handover=>true.
         $mercure_mock = Mockery::mock(MercurePublisherInterface::class)->shouldIgnoreMissing();
         /** @var Mockery\MockInterface&MercurePublisherInterface $mercure_mock */
-        $taskService = new TaskService($orch, $mercure_mock, Mockery::mock(TaskCompactionServiceInterface::class), null, new \Spora\Services\PrincipalResolver());
+        $taskService = new TaskService($orch, $mercure_mock, Mockery::mock(TaskCompactionServiceInterface::class), null, new PrincipalResolver());
         $detail = $taskService->getTaskWithHistory($source->id, $userId);
         expect($detail)->not->toBeNull();
 
