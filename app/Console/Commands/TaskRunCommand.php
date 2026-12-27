@@ -152,7 +152,7 @@ final class TaskRunCommand extends Command
             // Notification is sent by Orchestrator.tick() catch block — do not duplicate here.
             $output->writeln(sprintf(
                 '<error>Task %d failed with: %s</error>',
-                $task->id,
+                $taskId,
                 $e->getMessage(),
             ));
             return Command::FAILURE;
@@ -161,7 +161,7 @@ final class TaskRunCommand extends Command
         $finalStatus = $task->status ?? 'ABORTED';
         $output->writeln(sprintf(
             '<info>Task %d finished with status: %s</info>',
-            $task->id,
+            $taskId,
             $finalStatus,
         ));
 

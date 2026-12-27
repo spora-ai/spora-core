@@ -655,7 +655,7 @@ describe('TaskRunCommand — orchestrator integration', function (): void {
         expect($task->status)->toBe('FAILED');
     });
 
-    it('only fails the matching task claim when a worker tick throws', function (bool $newClaimArrived): void {
+    it('only acts on the claim the worker started with', function (bool $newClaimArrived, bool $throws = true): void {
         $agent = Agent::create([
             'principal_id' => createUserPrincipalPublic($this->userId),
             'name' => $newClaimArrived ? 'TaskRunStaleClaimAgent' : 'TaskRunCurrentClaimAgent',
@@ -668,7 +668,7 @@ describe('TaskRunCommand — orchestrator integration', function (): void {
             'trigger_user_id' => $this->userId,
             'status' => 'QUEUED',
             'user_prompt' => $newClaimArrived ? 'Preserve the new claim' : 'Fail the current claim',
-            'max_steps' => 10,
+            'max_steps' => $throws ? 10 : 0,
             'step_count' => 0,
         ]);
         $db = new Database(
@@ -677,42 +677,47 @@ describe('TaskRunCommand — orchestrator integration', function (): void {
         );
         $db->bootDatabaseConnectionOnly();
 
-        $injectedError = false;
+        $injected = false;
         $replacementRevision = (int) $task->execution_revision + 1;
-        Capsule::connection()->beforeExecuting(function (string $query) use (&$injectedError, $newClaimArrived, $replacementRevision, $task): void {
+        Capsule::connection()->beforeExecuting(function (string $query) use (&$injected, $newClaimArrived, $replacementRevision, $throws, $task): void {
             $sql = strtolower(str_replace(['"', '`'], '', $query));
 
             if (!$newClaimArrived) {
-                if (!$injectedError
+                if (!$injected
                     && str_contains($sql, 'from tasks where id = ?')
                     && str_contains($sql, 'limit 1')
                     && !str_contains($sql, 'status in')) {
-                    $injectedError = true;
+                    $injected = true;
                     throw new RuntimeException('worker tick failed');
                 }
                 return;
             }
 
-            if ($injectedError || !str_contains($sql, 'from tool_calls where task_id = ?')) {
+            $matches = $throws
+                ? str_contains($sql, 'from tool_calls where task_id = ?')
+                : str_contains($sql, 'from tasks where') && str_contains($sql, 'execution_revision');
+            if ($injected || !$matches) {
                 return;
             }
 
-            $injectedError = true;
+            $injected = true;
             Task::whereKey($task->id)->update([
                 'status' => 'RUNNING',
                 'execution_revision' => $replacementRevision,
                 'lease_owner' => 'new-worker-claim',
                 'failure_reason' => 'leave the new claim alone',
             ]);
-            throw new RuntimeException('stale worker tick failed');
+            if ($throws) {
+                throw new RuntimeException('stale worker tick failed');
+            }
         });
 
         $tester = makeTaskRunCommandTester($db);
         $tester->execute(['taskId' => $task->id]);
 
         $task->refresh();
-        expect($injectedError)->toBeTrue()
-            ->and($tester->getStatusCode())->toBe(Command::FAILURE);
+        expect($injected)->toBeTrue()
+            ->and($tester->getStatusCode())->toBe($throws ? Command::FAILURE : TaskRunCommand::TASK_RUN_COMMAND_ABORTED_EXIT);
 
         if ($newClaimArrived) {
             expect($task->status)->toBe('RUNNING')
@@ -725,7 +730,8 @@ describe('TaskRunCommand — orchestrator integration', function (): void {
         }
     })->with([
         'matching running claim' => [false],
-        'newer owner and revision claim' => [true],
+        'exception after a newer claim arrives' => [true],
+        'tick returns after a newer claim arrives' => [true, false],
     ]);
 
     it('stops ticking when the task pauses for approval instead of spinning on it', function (): void {
