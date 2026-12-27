@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Spora\Speech;
 
 use Psr\Log\LoggerInterface;
-use RuntimeException;
 use Spora\Services\ToolConfigService;
 use Spora\Tools\Attributes\ToolSetting;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -357,23 +356,25 @@ final class OpenAiCompatibleTranscriber implements SpeechToTextProviderInterface
         try {
             foreach ($request['multipart'] as $part) {
                 $name = (string) $part['name'];
-                if (isset($part['filename'], $part['contents']) && is_string($part['contents']) && is_file($part['contents'])) {
-                    $handle = fopen($part['contents'], 'rb');
-                    if ($handle === false) {
-                        throw new RuntimeException('Failed to open staged audio.');
-                    }
-                    $openedStreams[] = $handle;
-                    // Local files discard HTTP options passed to fopen().
-                    // Set them on the open stream so Symfony sends the audio
-                    // filename instead of the extensionless temporary name.
-                    stream_context_set_options($handle, ['http' => [
-                        'filename' => $part['filename'],
-                        'content_type' => $part['contentType'],
-                    ]]);
-                    $body[$name] = $handle;
-                } else {
+                if (!isset($part['filename'])) {
                     $body[$name] = $part['contents'] ?? '';
+                    continue;
                 }
+
+                $path = $part['contents'];
+                $handle = is_file($path) ? fopen($path, 'rb') : false;
+                if ($handle === false) {
+                    throw new SpeechToTextException('Failed to open staged audio.');
+                }
+                $openedStreams[] = $handle;
+                // Local files discard HTTP options passed to fopen().
+                // Set them on the open stream so Symfony sends the audio
+                // filename instead of the extensionless temporary name.
+                stream_context_set_options($handle, ['http' => [
+                    'filename' => $part['filename'],
+                    'content_type' => $part['contentType'],
+                ]]);
+                $body[$name] = $handle;
             }
 
             $response = $this->http->request('POST', $request['url'], [
@@ -386,6 +387,8 @@ final class OpenAiCompatibleTranscriber implements SpeechToTextProviderInterface
                 'max_redirects' => 0,
             ]);
             $payload = $response->toArray(false);
+        } catch (SpeechToTextException $e) {
+            throw $e;
         } catch (Throwable $e) {
             throw $this->classifyTransportFailure($e);
         } finally {

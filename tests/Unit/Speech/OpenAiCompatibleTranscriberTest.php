@@ -377,6 +377,31 @@ test('the staged copy is removed when the request fails', function (): void {
     expect(file_exists((string) $capturing->capturedUploadPath))->toBeFalse();
 });
 
+test('missing staged audio fails before the HTTP request', function (): void {
+    $http = new MockHttpClient();
+    $provider = new OpenAiCompatibleTranscriber($http, Mockery::mock(ToolConfigService::class));
+    $path = sys_get_temp_dir() . '/spora_missing_' . bin2hex(random_bytes(8));
+    $request = [
+        'url' => 'https://speech.example.test/v1/audio/transcriptions',
+        'headers' => [],
+        'timeout' => 10,
+        'staged_path' => $path,
+        'multipart' => [[
+            'name' => 'file',
+            'filename' => 'recording.webm',
+            'contents' => $path,
+            'contentType' => 'audio/webm',
+        ]],
+    ];
+
+    $send = new ReflectionMethod($provider, 'sendTranscribeRequest');
+    expect(fn() => $send->invoke($provider, $request))->toThrow(function (SpeechToTextException $e): void {
+        expect($e->getMessage())->toBe('Failed to open staged audio.')
+            ->and($e->getPrevious())->toBeNull();
+    });
+    expect($http->getRequestsCount())->toBe(0);
+});
+
 test('a rejected MIME leaves no copy of the recording behind', function (): void {
     $bytes = 'rejected-' . uniqid();
     $provider = buildOaiProvider(['api_key' => 'sk-test']);
