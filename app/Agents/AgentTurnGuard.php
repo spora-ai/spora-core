@@ -8,7 +8,7 @@ use Closure;
 use Illuminate\Database\Capsule\Manager as Capsule;
 use PDO;
 use PDOException;
-use RuntimeException;
+use Spora\Agents\Exceptions\AgentTurnLockException;
 use Spora\Agents\Exceptions\StaleTurnException;
 use Spora\Models\Agent;
 use Throwable;
@@ -87,7 +87,7 @@ final class AgentTurnGuard
         $lock = $pdo->prepare('SELECT GET_LOCK(?, 0)');
         $lock->execute([$name]);
         if ((int) $lock->fetchColumn() !== 1) {
-            throw new RuntimeException('Could not protect the agent turn against ownership transfer.');
+            throw new AgentTurnLockException('Could not protect the agent turn against ownership transfer.');
         }
 
         // Release on the PDO that acquired it, even if Laravel reconnected.
@@ -154,7 +154,7 @@ final class AgentTurnGuard
         $file = self::openFile($this->agentId);
         if (!flock($file, LOCK_SH)) {
             fclose($file);
-            throw new RuntimeException('Could not protect the agent turn against ownership transfer.');
+            throw new AgentTurnLockException('Could not protect the agent turn against ownership transfer.');
         }
 
         return static function () use ($file): void {
@@ -169,8 +169,12 @@ final class AgentTurnGuard
         $path = (realpath($database) ?: $database) . '.agent-' . $agentId . '.lock';
         // Keep the inode stable across processes. Closing the descriptor releases the lock.
         $file = @fopen($path, 'c');
+        if ($file === false && is_file($path)) {
+            // A worker running as a different user can lock a readable existing file.
+            $file = @fopen($path, 'r');
+        }
         if ($file === false) {
-            throw new RuntimeException('Could not open the agent turn lock.');
+            throw new AgentTurnLockException('Could not open the agent turn lock.');
         }
         return $file;
     }

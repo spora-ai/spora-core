@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Capsule\Manager as Capsule;
 use Spora\Agents\AgentTurnGuard;
+use Spora\Agents\Exceptions\AgentTurnLockException;
 use Spora\Core\Config;
 use Spora\Core\Database;
 
@@ -54,7 +55,7 @@ describe('AgentTurnGuard on a SQLite database file', function (): void {
             // A lock path that cannot be opened must fail before any model call is made.
             mkdir($databasePath . '.agent-715.lock');
             try {
-                expect(fn() => (new AgentTurnGuard(715))->acquire())->toThrow(RuntimeException::class, 'Could not open the agent turn lock.');
+                expect(fn() => (new AgentTurnGuard(715))->acquire())->toThrow(AgentTurnLockException::class, 'Could not open the agent turn lock.');
             } finally {
                 rmdir($databasePath . '.agent-715.lock');
             }

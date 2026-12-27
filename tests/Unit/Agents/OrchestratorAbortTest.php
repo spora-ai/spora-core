@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Capsule\Manager as Capsule;
 use Spora\Agents\Exceptions\InvalidTaskTransitionException;
 use Spora\Agents\Orchestrator;
 use Spora\Agents\OrchestratorConfig;
@@ -215,6 +216,36 @@ it('Orchestrator::continue on RUNNING source flips to ABORTED, appends marker, n
         ->first();
     expect($userRow)->not->toBeNull();
 })->afterEach(fn() => Spora\Core\Database::resetBootState());
+
+it('clears stale worker leases and advances the execution revision on continue and retry', function (
+    string $sourceStatus,
+    string $transition,
+    string $targetStatus,
+): void {
+    $taskId = seedTaskWithStatus($sourceStatus);
+    $leaseExpiry = gmdate('Y-m-d H:i:s', time() + 3600);
+    Capsule::table('tasks')->where('id', $taskId)->update([
+        'execution_revision' => 7,
+        'lease_owner' => 'previous-worker',
+        'lease_expires_at' => $leaseExpiry,
+    ]);
+
+    $orch = makeAbortOrchestrator();
+    if ($transition === 'retry') {
+        $task = $orch->retry($taskId);
+    } else {
+        $task = $orch->continue($taskId, 'start a fresh execution');
+    }
+
+    expect($task->status)->toBe($targetStatus)
+        ->and($task->execution_revision)->toBe(8)
+        ->and($task->lease_owner)->toBeNull()
+        ->and($task->lease_expires_at)->toBeNull();
+})->with([
+    'continue a running task through ABORTED' => ['RUNNING', 'continue', 'ABORTED'],
+    'continue an aborted task into QUEUED' => ['ABORTED', 'continue', 'QUEUED'],
+    'retry a failed task into QUEUED' => ['FAILED', 'retry', 'QUEUED'],
+])->afterEach(fn() => Spora\Core\Database::resetBootState());
 
 it('Orchestrator::continue on ABORTED source clears aborted_at and re-prompts', function (): void {
     // Set up an LLM config so the post-ABORTED tick doesn't blow up

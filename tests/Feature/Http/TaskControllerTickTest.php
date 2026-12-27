@@ -383,7 +383,10 @@ describe('TaskController::tick (client-worker mode)', function (): void {
             $turnLogger->beforeFailure = static function () use ($harness, $task): void {
                 $harness['orchestrator']->abort($task->id);
                 $harness['orchestrator']->continue($task->id, 'New turn');
-                Task::whereKey($task->id)->where('status', 'QUEUED')->update(['status' => 'RUNNING']);
+                Task::whereKey($task->id)->where('status', 'QUEUED')->whereNull('lease_owner')->update([
+                    'status' => 'RUNNING',
+                    'lease_owner' => 'new-worker',
+                ]);
             };
         }
 
@@ -391,7 +394,7 @@ describe('TaskController::tick (client-worker mode)', function (): void {
         $task->refresh();
         expect($task->status)->toBe($resume ? 'RUNNING' : 'FAILED')
             ->and($task->error_code)->toBe($resume ? null : 'UNKNOWN')
-            ->and($task->lease_owner)->toBe($resume ? 'user:' . $harness['userId'] : null);
+            ->and($task->lease_owner)->toBe($resume ? 'new-worker' : null);
     })->with(['current execution' => [false], 'continued execution' => [true]]);
 
     it('clears the lease once the row reaches a terminal status', function (): void {

@@ -50,8 +50,9 @@ final class ContextWindowRecovery
                 'error_message' => $msg,
             ]);
 
-            if ($updated > 0) {
-                $this->notificationService?->notifyTaskFailed($task->matchingExecution()->where('status', 'FAILED')->first());
+            $failedTask = $updated > 0 ? $task->matchingExecution()->where('status', 'FAILED')->first() : null;
+            if ($failedTask !== null) {
+                $this->notificationService?->notifyTaskFailed($failedTask);
             }
             throw $originalError;
         }

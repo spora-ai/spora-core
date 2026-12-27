@@ -2,9 +2,13 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Capsule\Manager as Capsule;
+use Psr\Log\NullLogger;
 use Spora\Agents\ContextWindowRecovery;
 use Spora\Agents\Orchestrator;
 use Spora\Agents\OrchestratorConfig;
+use Spora\Core\Config;
+use Spora\Core\SecurityManager;
 use Spora\Drivers\DriverFactory;
 use Spora\Drivers\LLMDriverInterface;
 use Spora\Drivers\ValueObjects\LLMRequest;
@@ -15,7 +19,12 @@ use Spora\Models\Agent;
 use Spora\Models\LLMDriverConfiguration;
 use Spora\Models\Task;
 use Spora\Models\TaskHistory;
+use Spora\Services\LLMConfigService;
+use Spora\Services\MercurePublisher;
+use Spora\Services\NotificationService;
+use Spora\Services\PrincipalResolver;
 use Spora\Services\TaskCompactionServiceInterface;
+use Symfony\Component\HttpClient\MockHttpClient;
 
 defined('TEST_PASSWORD') || define('TEST_PASSWORD', 'Password1!');
 
@@ -90,6 +99,29 @@ function recoveryOrchestrator(DriverFactory $factory): Orchestrator
 {
     return new Orchestrator($factory, new OrchestratorConfig(toolInstances: []));
 }
+
+it('preserves the original context-window error if the failed execution is retried before notification', function (): void {
+    [$agent, $task] = seedContextWindowRecoveryTask();
+    $notifications = new NotificationService(new MercurePublisher(new MockHttpClient()), new PrincipalResolver(), new Config());
+    $llms = new LLMConfigService(new SecurityManager(str_repeat('a', SODIUM_CRYPTO_SECRETBOX_KEYBYTES)), []);
+    $factory = new DriverFactory(new NullLogger(), $llms);
+    $orch = new Orchestrator($factory, new OrchestratorConfig(notificationService: $notifications));
+    $original = new RuntimeException('Context window exceeded');
+    $retried = false;
+    Capsule::connection()->beforeExecuting(static function (string $query) use ($orch, $task, &$retried): void {
+        $sql = strtolower(str_replace(['"', '`'], '', $query));
+        if (!$retried && str_starts_with($sql, 'select') && str_contains($sql, 'from tasks where') && str_contains($sql, 'execution_revision')) {
+            $retried = true;
+            $orch->retry($task->id);
+        }
+    });
+
+    expect(fn() => $orch->contextWindowRecovery->tryCompactionAndRetry($task->fresh(), $agent, $original))
+        ->toThrow(RuntimeException::class, 'Context window exceeded');
+    expect($retried)->toBeTrue()
+        ->and($task->fresh()->status)->toBe('QUEUED')
+        ->and($task->fresh()->failure_reason)->toBeNull();
+});
 
 it('re-throws the original error and does not re-tick when the compaction writes nothing', function (): void {
     [$agent, $task] = seedContextWindowRecoveryTask();

@@ -322,9 +322,10 @@ final class TickPhaseRunner
 
         $resolver = $this->principalResolver ?? new PrincipalResolver();
         $principalContext = $resolver->resolveForToolExecute($agent->id);
+        $systemPrompt = $agent->system_prompt;
 
         $request = new LLMRequest(
-            systemPrompt: $this->resolveSystemPrompt($agent),
+            systemPrompt: $systemPrompt !== null && $systemPrompt !== '' ? $systemPrompt : 'You are a helpful AI assistant.',
             messages: $this->orchestrator->buildMessages($task->id),
             tools: $this->orchestrator->toolDefinitionBuilder->buildToolDefinitions($enabledClasses, $agent->id, $principalContext),
             contextWindow: $llmConfig['context_window'],
@@ -341,13 +342,6 @@ final class TickPhaseRunner
             'maxTokensOutput' => $llmConfig['max_tokens_output'],
             'request'         => $request,
         ];
-    }
-
-    private function resolveSystemPrompt(Agent $agent): string
-    {
-        return ($agent->system_prompt !== null && $agent->system_prompt !== '')
-            ? $agent->system_prompt
-            : 'You are a helpful AI assistant.';
     }
 
     private function dispatchLlmRequest(array $context, AgentTurnGuard $guard): LLMResponse

@@ -436,6 +436,8 @@ final class Orchestrator implements OrchestratorInterface
         $task->status = 'QUEUED';
         $task->step_count = 0;
         $task->execution_revision++;
+        $task->lease_owner = null;
+        $task->lease_expires_at = null;
         $task->error_code = null;
         $task->failure_reason = null;
         $task->retry_after = null;
