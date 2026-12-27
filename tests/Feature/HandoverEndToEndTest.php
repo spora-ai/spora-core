@@ -208,7 +208,7 @@ function handoverE2eBuildOrchestrator(
 
 describe('SubAgentTool end-to-end (orchestrator + service + DB)', function (): void {
 
-    it('protects the prepared tool context during an ownership transfer', function (bool $abort, bool $restart, bool $metered, ?string $failure = null): void {
+    it('protects the prepared tool context during an ownership transfer', function (bool $abort, bool $restart, bool $metered, ?string $failure = null, bool $pauseDuringPreparation = false): void {
         $seed = handoverE2eSeedAgents();
         $source = $seed['sourceAgentId'];
         $target = $seed['targetAgentId'];
@@ -234,16 +234,22 @@ describe('SubAgentTool end-to-end (orchestrator + service + DB)', function (): v
         simulateLoggedInSession($seed['userId'], 'handover@example.com');
         $request = new Request([], [], ['id' => $source], [], [], [], json_encode(['principal_id' => $destination]));
 
-        // Pause after the real tool definition has been assembled but before the driver receives it.
+        // Pause during request preparation or after the definition has been built, before dispatch.
         $driver = new HandoverE2eScriptedDriver(new LLMResponse('Done.', [], 5, 3, 'cmp_transfer'));
-        $factory = new class ($driver) extends DriverFactory {
-            public function __construct(private readonly HandoverE2eScriptedDriver $driver) {}
+        $factory = new class ($driver, $pauseDuringPreparation) extends DriverFactory {
+            public function __construct(
+                private readonly HandoverE2eScriptedDriver $driver,
+                private readonly bool $pauseDuringPreparation,
+            ) {}
 
             public function makeFromAgent(Agent $agent): LLMDriverInterface
             {
                 // Building message history also resolves a driver, before the step starts.
-                if (Fiber::getCurrent() !== null && Task::where('agent_id', $agent->id)->where('step_count', '>', 0)->exists()) {
-                    Fiber::suspend();
+                if (Fiber::getCurrent() !== null) {
+                    $stepStarted = Task::where('agent_id', $agent->id)->where('step_count', '>', 0)->exists();
+                    if ($stepStarted !== $this->pauseDuringPreparation) {
+                        Fiber::suspend();
+                    }
                 }
                 return $this->driver;
             }
@@ -302,6 +308,7 @@ describe('SubAgentTool end-to-end (orchestrator + service + DB)', function (): v
     })->with([
         'completed turn' => [false, false, false],
         'aborted before dispatch' => [true, false, false],
+        'transferred during preparation before the step starts' => [true, true, false, null, true],
         'reclaimed by the new owner with metering' => [true, true, true],
         'late driver setup error after the new owner claims the task' => [true, true, false, 'driver'],
         'late usage denial after the new owner claims the task' => [true, true, true, 'meter'],

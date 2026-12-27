@@ -64,6 +64,52 @@ function makeThrowingDriver(Throwable $e): LLMDriverInterface
     return $driver;
 }
 
+function makeTaskRunCommandTester(Database $db): CommandTester
+{
+    $factory = Mockery::mock(DriverFactory::class);
+    $container = Mockery::mock(ContainerInterface::class);
+    $registry = new Spora\Settings\SettingsRegistry(new Spora\Core\Paths(BASE_PATH));
+    $container->allows('get')->with(Config::class)->andReturn(new Config());
+    $container->allows('get')->with(Database::class)->andReturn($db);
+    $container->allows('get')->with(DriverFactory::class)->andReturn($factory);
+    $container->allows('get')->with('tool_instances')->andReturn([]);
+    $container->allows('get')->with(Spora\Settings\SettingsRegistry::class)->andReturn($registry);
+    $container->allows('get')->with(Spora\Settings\SettingsRepository::class)->andReturn(
+        new Spora\Settings\SettingsRepository(
+            Mockery::mock(Spora\Core\SecurityManagerInterface::class),
+            $registry,
+        ),
+    );
+    $container->allows('get')->with(LLMConfigService::class)->andReturn(
+        new LLMConfigService(Mockery::mock(Spora\Core\SecurityManagerInterface::class), []),
+    );
+    $container->allows('get')->with(LoggerInterface::class)->andReturn(
+        Mockery::mock(LoggerInterface::class)->shouldIgnoreMissing(),
+    );
+    $container->allows('get')->with(NotificationService::class)->andReturn(
+        Mockery::mock(NotificationService::class)->shouldIgnoreMissing(),
+    );
+    $container->allows('get')->with(MercurePublisherInterface::class)->andReturn(
+        Mockery::mock(MercurePublisherInterface::class)->shouldIgnoreMissing(),
+    );
+    $container->allows('get')->with(ToolConfigService::class)->andReturnNull();
+    $container->allows('get')->with(AgentServiceInterface::class)->andReturnNull();
+    $container->allows('get')->with(SubAgentServiceInterface::class)->andReturn(
+        Mockery::mock(SubAgentServiceInterface::class)->shouldIgnoreMissing(),
+    );
+    $container->allows('get')->with(UsageMeterInterface::class)->andReturn(new NullUsageMeter());
+    $container->allows('get')->with(LlmCallRunner::class)->andReturn(
+        new LlmCallRunner($factory, new NullUsageMeter()),
+    );
+
+    /** @var Mockery\MockInterface&MercurePublisherInterface $mercure */
+    $mercure = Mockery::mock(MercurePublisherInterface::class)->shouldIgnoreMissing();
+    $command = new TaskRunCommand($db, $container, $mercure, WorkerRuntimeMode::Server);
+    $command->setName('task:run');
+
+    return new CommandTester($command);
+}
+
 // TaskRunCommand — task claiming
 
 describe('TaskRunCommand — task claiming', function (): void {
@@ -608,6 +654,79 @@ describe('TaskRunCommand — orchestrator integration', function (): void {
         $task->refresh();
         expect($task->status)->toBe('FAILED');
     });
+
+    it('only fails the matching task claim when a worker tick throws', function (bool $newClaimArrived): void {
+        $agent = Agent::create([
+            'principal_id' => createUserPrincipalPublic($this->userId),
+            'name' => $newClaimArrived ? 'TaskRunStaleClaimAgent' : 'TaskRunCurrentClaimAgent',
+            'max_steps' => 10,
+            'is_active' => true,
+        ]);
+        $task = Task::create([
+            'agent_id' => $agent->id,
+            'principal_id' => createUserPrincipalPublic($this->userId),
+            'trigger_user_id' => $this->userId,
+            'status' => 'QUEUED',
+            'user_prompt' => $newClaimArrived ? 'Preserve the new claim' : 'Fail the current claim',
+            'max_steps' => 10,
+            'step_count' => 0,
+        ]);
+        $db = new Database(
+            new Config(['SPORA_DB_DRIVER' => 'sqlite', 'SPORA_DB_PATH' => SQLITE_MEMORY]),
+            new Spora\Plugins\PluginLoader([BASE_PATH . PLUGINS_PATH]),
+        );
+        $db->bootDatabaseConnectionOnly();
+
+        $injectedError = false;
+        $replacementRevision = (int) $task->execution_revision + 1;
+        Capsule::connection()->beforeExecuting(function (string $query) use (&$injectedError, $newClaimArrived, $replacementRevision, $task): void {
+            $sql = strtolower(str_replace(['"', '`'], '', $query));
+
+            if (!$newClaimArrived) {
+                if (!$injectedError
+                    && str_contains($sql, 'from tasks where id = ?')
+                    && str_contains($sql, 'limit 1')
+                    && !str_contains($sql, 'status in')) {
+                    $injectedError = true;
+                    throw new RuntimeException('worker tick failed');
+                }
+                return;
+            }
+
+            if ($injectedError || !str_contains($sql, 'from tool_calls where task_id = ?')) {
+                return;
+            }
+
+            $injectedError = true;
+            Task::whereKey($task->id)->update([
+                'status' => 'RUNNING',
+                'execution_revision' => $replacementRevision,
+                'lease_owner' => 'new-worker-claim',
+                'failure_reason' => 'leave the new claim alone',
+            ]);
+            throw new RuntimeException('stale worker tick failed');
+        });
+
+        $tester = makeTaskRunCommandTester($db);
+        $tester->execute(['taskId' => $task->id]);
+
+        $task->refresh();
+        expect($injectedError)->toBeTrue()
+            ->and($tester->getStatusCode())->toBe(Command::FAILURE);
+
+        if ($newClaimArrived) {
+            expect($task->status)->toBe('RUNNING')
+                ->and($task->execution_revision)->toBe($replacementRevision)
+                ->and($task->lease_owner)->toBe('new-worker-claim')
+                ->and($task->failure_reason)->toBe('leave the new claim alone');
+        } else {
+            expect($task->status)->toBe('FAILED')
+                ->and($task->failure_reason)->toBe('worker tick failed');
+        }
+    })->with([
+        'matching running claim' => [false],
+        'newer owner and revision claim' => [true],
+    ]);
 
     it('stops ticking when the task pauses for approval instead of spinning on it', function (): void {
         // A task paused for approval is quiescent: tick() returns without

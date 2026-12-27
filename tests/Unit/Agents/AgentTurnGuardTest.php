@@ -50,6 +50,14 @@ describe('AgentTurnGuard on a SQLite database file', function (): void {
 
             $otherAgent->release();
             expect(AgentTurnGuard::isExecuting(713))->toBeFalse();
+
+            // A lock path that cannot be opened must fail before any model call is made.
+            mkdir($databasePath . '.agent-715.lock');
+            try {
+                expect(fn() => (new AgentTurnGuard(715))->acquire())->toThrow(RuntimeException::class, 'Could not open the agent turn lock.');
+            } finally {
+                rmdir($databasePath . '.agent-715.lock');
+            }
         } finally {
             $firstHolder->release();
             $secondHolder->release();

@@ -158,7 +158,7 @@ final class TaskRunCommand extends Command
             return Command::FAILURE;
         }
 
-        $finalStatus = $task?->status ?? 'ABORTED';
+        $finalStatus = $task->status ?? 'ABORTED';
         $output->writeln(sprintf(
             '<info>Task %d finished with status: %s</info>',
             $task->id,
