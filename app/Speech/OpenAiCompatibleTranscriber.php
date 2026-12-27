@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Spora\Speech;
 
 use Psr\Log\LoggerInterface;
+use RuntimeException;
 use Spora\Services\ToolConfigService;
 use Spora\Tools\Attributes\ToolSetting;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -266,14 +267,16 @@ final class OpenAiCompatibleTranscriber implements SpeechToTextProviderInterface
         $timeoutRaw = $settings['http_timeout_seconds'] ?? (string) self::DEFAULT_TIMEOUT;
         $timeout = is_numeric($timeoutRaw) ? (int) $timeoutRaw : self::DEFAULT_TIMEOUT;
 
-        [$uploadPath, $uploadName] = $this->writeTempUpload($bytes, $mimeType);
+        // Reject unsupported input before creating a temporary copy.
+        [$uploadName, $contentType] = $this->uploadFormat($mimeType);
+        $uploadPath = $this->writeTempUpload($bytes);
 
         $multipart = [
             [
                 'name'        => 'file',
                 'contents'    => $uploadPath,
                 'filename'    => $uploadName,
-                'contentType' => $mimeType,
+                'contentType' => $contentType,
             ],
             ['name' => 'model', 'contents' => $model],
         ];
@@ -339,10 +342,10 @@ final class OpenAiCompatibleTranscriber implements SpeechToTextProviderInterface
 
     /**
      * Translate the `multipart` descriptor into Symfony's `body` shape
-     * and dispatch the request. Each file-field's path becomes a
-     * `fopen()` stream — that single trick is what flips Symfony's
-     * content-type detector from `application/x-www-form-urlencoded`
-     * to `multipart/form-data`. Text fields pass through as scalars.
+     * and dispatch the request. Each file-field becomes a stream with
+     * Symfony's `http.filename` and `http.content_type` context options,
+     * since stream metadata does not expose the staged path's intended
+     * upload name or type. Text fields pass through as scalars.
      *
      * @param array{url: string, headers: array<string, string>, multipart: list<array<string, mixed>>, staged_path: string, timeout: int} $request
      * @return array<string, mixed>
@@ -355,12 +358,18 @@ final class OpenAiCompatibleTranscriber implements SpeechToTextProviderInterface
             foreach ($request['multipart'] as $part) {
                 $name = (string) $part['name'];
                 if (isset($part['filename'], $part['contents']) && is_string($part['contents']) && is_file($part['contents'])) {
-                    // File field — open the temp file so Symfony's
-                    // `normalizeBody()` sees a `resource` and emits a
-                    // proper multipart body. The handle has to stay open
-                    // until the request is dispatched, so it is closed in
-                    // the finally below rather than here.
-                    $openedStreams[] = $handle = fopen((string) $part['contents'], 'rb');
+                    $handle = fopen($part['contents'], 'rb');
+                    if ($handle === false) {
+                        throw new RuntimeException('Failed to open staged audio.');
+                    }
+                    $openedStreams[] = $handle;
+                    // Local files discard HTTP options passed to fopen().
+                    // Set them on the open stream so Symfony sends the audio
+                    // filename instead of the extensionless temporary name.
+                    stream_context_set_options($handle, ['http' => [
+                        'filename' => $part['filename'],
+                        'content_type' => $part['contentType'],
+                    ]]);
                     $body[$name] = $handle;
                 } else {
                     $body[$name] = $part['contents'] ?? '';
@@ -432,51 +441,33 @@ final class OpenAiCompatibleTranscriber implements SpeechToTextProviderInterface
         );
     }
 
-    /**
-     * Write the audio bytes to a temp file for transport. Returns the
-     * file path + a multipart-friendly filename. Symfony's `HttpClient`
-     * multipart entries accept a file path string in `'contents'` and
-     * stream the file off-disk rather than buffering it; an explicit
-     * path also avoids the `UploadedFile` round-trip, which the
-     * multipart API doesn't accept (it expects a file path or a stream,
-     * not an `UploadedFile` wrapper).
-     *
-     * The file is removed once the request is done — see
-     * {@see self::sendTranscribeRequest()}.
-     *
-     * @return array{0: string, 1: string} [path, filename]
-     */
-    private function writeTempUpload(string $bytes, string $mimeType): array
+    /** The staged copy is removed by {@see self::sendTranscribeRequest()}. */
+    private function writeTempUpload(string $bytes): string
     {
-        // The MIME is checked before anything is written: a rejected
-        // recording must not leave a copy of the asset behind.
-        $ext = $this->extensionFor($mimeType);
-
         $tmp = tempnam(sys_get_temp_dir(), 'spora_oai_stt_');
         if ($tmp === false) {
             throw new InvalidAudioException('Failed to stage audio for upload.');
         }
         file_put_contents($tmp, $bytes);
 
-        return [$tmp, 'recording.' . $ext];
+        return $tmp;
     }
 
     /**
-     * Map a browser-native audio MIME to a file extension for the
-     * multipart filename. The `video/{webm,mp4}` arms cover Safari's
-     * MediaRecorder labelling audio-only recordings with the video
-     * container type; the byte sniffer can't tell them apart.
+     * Browser recordings with only an audio track can be detected as
+     * video/webm or video/mp4. Keep the upload name and audio type together.
+     *
+     * @return array{string, string} [filename, content type]
      */
-    private function extensionFor(string $mimeType): string
+    private function uploadFormat(string $mimeType): array
     {
         return match (strtolower($mimeType)) {
-            'audio/webm', 'video/webm'         => 'webm',
-            'audio/ogg'                        => 'ogg',
-            'audio/mp4', 'video/mp4',
-            'audio/x-m4a'                      => 'm4a',
-            'audio/wav', 'audio/x-wav'         => 'wav',
-            'audio/mpeg', 'audio/mp3'          => 'mp3',
-            'audio/flac'                       => 'flac',
+            'audio/webm', 'video/webm' => ['recording.webm', 'audio/webm'],
+            'audio/ogg' => ['recording.ogg', 'audio/ogg'],
+            'audio/mp4', 'video/mp4', 'audio/x-m4a' => ['recording.m4a', 'audio/mp4'],
+            'audio/wav', 'audio/x-wav' => ['recording.wav', 'audio/wav'],
+            'audio/mpeg', 'audio/mp3' => ['recording.mp3', 'audio/mpeg'],
+            'audio/flac' => ['recording.flac', 'audio/flac'],
             default => throw new InvalidAudioException(sprintf(
                 'Unsupported audio MIME: %s',
                 $mimeType,

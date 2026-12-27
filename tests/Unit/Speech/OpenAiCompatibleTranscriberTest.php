@@ -539,6 +539,47 @@ test('transcribe() sends multipart via body + fopen() (Symfony switch to multipa
     expect($capturedOptions)->not->toHaveKey('multipart');
 });
 
+dataset('OpenAI compatible multipart upload formats', [
+    'audio/webm' => ['audio/webm', 'recording.webm', 'audio/webm'],
+    'video/webm' => ['video/webm', 'recording.webm', 'audio/webm'],
+    'audio/mp4' => ['audio/mp4', 'recording.m4a', 'audio/mp4'],
+    'video/mp4' => ['video/mp4', 'recording.m4a', 'audio/mp4'],
+    'audio/x-m4a' => ['audio/x-m4a', 'recording.m4a', 'audio/mp4'],
+    'audio/wav' => ['audio/wav', 'recording.wav', 'audio/wav'],
+    'audio/x-wav' => ['audio/x-wav', 'recording.wav', 'audio/wav'],
+    'audio/mpeg' => ['audio/mpeg', 'recording.mp3', 'audio/mpeg'],
+    'audio/mp3' => ['audio/mp3', 'recording.mp3', 'audio/mpeg'],
+    'audio/ogg' => ['audio/ogg', 'recording.ogg', 'audio/ogg'],
+    'audio/flac' => ['audio/flac', 'recording.flac', 'audio/flac'],
+]);
+
+test('transcribe() serializes the multipart upload filename and MIME without changing bytes', function (
+    string $inputMime,
+    string $filename,
+    string $partMime,
+): void {
+    $bytes = "audio\x00payload\xFF\r\n--boundary-like-data";
+    $serializedBody = '';
+
+    $config = Mockery::mock(ToolConfigService::class);
+    $config->shouldReceive('getEffectiveSettings')->andReturn(['api_key' => 'sk-test']);
+    $mock = new MockHttpClient(function (string $method, string $url, array $options) use (&$serializedBody): MockResponse {
+        // Symfony has normalized the multipart stream into a chunk reader.
+        $read = $options['body'];
+        while ('' !== ($chunk = $read(8192))) {
+            $serializedBody .= $chunk;
+        }
+
+        return new MockResponse(json_encode(['text' => 'ok']));
+    });
+
+    $provider = new OpenAiCompatibleTranscriber($mock, $config);
+    $provider->transcribe($bytes, $inputMime);
+
+    expect($serializedBody)->toContain('filename="' . $filename . '"')
+        ->and($serializedBody)->toContain("Content-Type: {$partMime}\r\n\r\n{$bytes}\r\n--");
+})->with('OpenAI compatible multipart upload formats');
+
 test('transcribe() uses the configured model verbatim', function (): void {
     $config = Mockery::mock(ToolConfigService::class);
     $config->shouldReceive('getEffectiveSettings')->andReturn([
