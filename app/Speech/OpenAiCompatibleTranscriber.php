@@ -444,14 +444,17 @@ final class OpenAiCompatibleTranscriber implements SpeechToTextProviderInterface
         );
     }
 
-    /** The staged copy is removed by {@see self::sendTranscribeRequest()}. */
+    /** Only complete recordings pass to {@see self::sendTranscribeRequest()} for upload and cleanup. */
     private function writeTempUpload(string $bytes): string
     {
         $tmp = tempnam(sys_get_temp_dir(), 'spora_oai_stt_');
         if ($tmp === false) {
-            throw new InvalidAudioException('Failed to stage audio for upload.');
+            throw new SpeechToTextException('Failed to create temporary audio file.');
         }
-        file_put_contents($tmp, $bytes);
+        if (file_put_contents($tmp, $bytes) !== strlen($bytes)) {
+            unlink($tmp);
+            throw new SpeechToTextException('Failed to stage audio for upload.');
+        }
 
         return $tmp;
     }
