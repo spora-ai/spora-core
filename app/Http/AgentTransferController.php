@@ -14,6 +14,7 @@ use Spora\Services\AgentPictures\AgentPictureService;
 use Spora\Services\AgentPrincipalServiceInterface;
 use Spora\Services\AgentResource;
 use Spora\Services\AgentResourceContext;
+use Spora\Services\Exceptions\AgentAdmissionDeniedException;
 use Spora\Services\Exceptions\AgentBusyException;
 use Spora\Services\Exceptions\UnauthorizedTransferException;
 use Spora\Services\ToolIconResolver;
@@ -157,16 +158,18 @@ final class AgentTransferController
     private function runTransfer(int $agentId, int $targetPrincipalId, int $callerUserId): Agent|JsonResponse
     {
         try {
-            return $this->principalService->transferAgent($agentId, $targetPrincipalId, $callerUserId);
+            $result = $this->principalService->transferAgent($agentId, $targetPrincipalId, $callerUserId);
         } catch (AgentBusyException $e) {
-            return $this->error('AGENT_BUSY', $e->getMessage(), Response::HTTP_CONFLICT);
+            $result = $this->error('AGENT_BUSY', $e->getMessage(), Response::HTTP_CONFLICT);
         } catch (UnauthorizedTransferException $e) {
-            return $this->forbidden('FORBIDDEN', $e->getMessage());
-        } catch (\Spora\Services\Exceptions\AgentAdmissionDeniedException $e) {
+            $result = $this->forbidden('FORBIDDEN', $e->getMessage());
+        } catch (AgentAdmissionDeniedException $e) {
             throw $e;
         } catch (RuntimeException $e) {
-            return $this->notFound('NOT_FOUND', $e->getMessage());
+            $result = $this->notFound('NOT_FOUND', $e->getMessage());
         }
+
+        return $result;
     }
 
     private function resolveSupportsImageInput(Agent $agent): bool
