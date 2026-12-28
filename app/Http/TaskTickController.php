@@ -187,7 +187,7 @@ final class TaskTickController
         ]);
 
         $this->runOrchestratorTickAndHandleFailure($claimed, $leaseOwner, $startedAt);
-        $this->clearLeaseIfTerminal($claimed->id);
+        $this->clearLeaseIfTerminal($claimed);
 
         $fresh = Task::find($claimed->id);
         $this->logger->info('Task tick completed', [
@@ -296,6 +296,11 @@ final class TaskTickController
         float $startedAt,
         Throwable $e,
     ): void {
+        $current = $claimed->matchingExecution()->first();
+        if ($current === null) {
+            return;
+        }
+
         $this->logger->error('Task failed during /tick', [
             'task_id' => $claimed->id,
             'lease_owner' => $leaseOwner,
@@ -310,11 +315,11 @@ final class TaskTickController
             // which (in singleStep mode) won't recurse, so the reaper
             // will eventually flip the row to FAILED with the original
             // error. We still notify so the operator sees the failure.
-            $this->notificationService?->notifyTaskFailed(Task::find($claimed->id));
+            $this->notificationService?->notifyTaskFailed($current);
         } else {
             $errorCode = $this->errorClassifier->classifyError($e);
             $friendlyMsg = $this->errorClassifier->friendlyMessageForError($e, $errorCode);
-            $updated = Task::where('id', $claimed->id)
+            $updated = $claimed->matchingExecution()
                 ->where('status', 'RUNNING')
                 ->update([
                     'status'           => 'FAILED',
@@ -326,7 +331,8 @@ final class TaskTickController
                 ]);
 
             if ($updated > 0) {
-                $failedTask = Task::find($claimed->id);
+                $failedTask = Task::whereKey($claimed->id)->where('principal_id', $claimed->principal_id)
+                    ->where('status', 'FAILED')->first();
                 if ($failedTask !== null) {
                     $this->notifyFailedAndScheduleRetry($failedTask, $errorCode);
                 }
@@ -344,14 +350,15 @@ final class TaskTickController
      * quiescent rows — otherwise the reaper could flip an actually-
      * finished task to FAILED on the next housekeeping pass.
      */
-    private function clearLeaseIfTerminal(int $taskId): void
+    private function clearLeaseIfTerminal(Task $claimed): void
     {
         $policy = new TaskLifecyclePolicy();
-        $fresh = Task::find($taskId);
+        $fresh = $claimed->matchingExecution()->first();
         if ($fresh !== null && ($policy->isTerminal($fresh->status) || $policy->isQuiescent($fresh->status))) {
-            $fresh->lease_owner = null;
-            $fresh->lease_expires_at = null;
-            $fresh->save();
+            $claimed->matchingExecution()->where('status', $fresh->status)->update([
+                'lease_owner' => null,
+                'lease_expires_at' => null,
+            ]);
         }
     }
 

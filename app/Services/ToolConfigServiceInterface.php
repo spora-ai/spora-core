@@ -92,7 +92,7 @@ interface ToolConfigServiceInterface
     public function getRegisteredToolClasses(): array;
 
     /**
-     * @return array<string, array{label: string, value: mixed}>
+     * @return array<string, array{label: string, value: mixed, descriptions?: array<string, string>}>
      */
     public function getLlmToolSettings(string $toolClass, int $agentId, ?int $userId = null, ?PrincipalContext $context = null): array;
 }

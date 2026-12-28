@@ -6,9 +6,11 @@ namespace Spora\Services;
 
 use Illuminate\Database\Capsule\Manager as Capsule;
 use PDOException;
+use Spora\Agents\AgentTurnGuard;
 use Spora\Models\Agent;
 use Spora\Models\Group;
 use Spora\Models\Principal;
+use Spora\Services\Exceptions\AgentBusyException;
 use Spora\Services\Exceptions\PrincipalMaterialisationException;
 use Spora\Services\Exceptions\TransferTargetNotFoundException;
 use Spora\Services\Exceptions\UnauthorizedTransferException;
@@ -137,6 +139,7 @@ final class PrincipalService
      * duration of the transaction so two parallel transfers cannot both
      * succeed against the same source principal.
      *
+     * @throws AgentBusyException When a task may still dispatch a request under the old principal.
      * @throws UnauthorizedTransferException When the caller controls neither side
      */
     public function transferAgent(int $agentId, int $targetPrincipalId, int $callerUserId): Agent
@@ -166,6 +169,7 @@ final class PrincipalService
                 }
 
                 if ($sourcePrincipalId !== $targetPrincipalId) {
+                    $this->lockTasksForTransfer($agentId);
                     $this->admission->authorize($targetPrincipalId, AgentAdmissionPolicy::TRANSFER_IN, $agentId);
                     $agent->principal_id = $targetPrincipalId;
                     $agent->save();
@@ -175,6 +179,24 @@ final class PrincipalService
             },
             $this->admission->attempts(),
         );
+    }
+
+    private function lockTasksForTransfer(int $agentId): void
+    {
+        // SQLite ignores FOR UPDATE. Take its write lock before reading task
+        // statuses so an abort followed by a claim cannot slip into the transfer.
+        if (Capsule::connection()->getDriverName() === 'sqlite') {
+            Capsule::table('agents')->where('id', $agentId)->update(['id' => Capsule::raw('id')]);
+        }
+
+        // Lock queued rows too: a worker must not claim one between this
+        // check and the ownership update. A running tick may already have
+        // assembled its request, including the old owner's target descriptions.
+        $statuses = Capsule::table('tasks')->where('agent_id', $agentId)
+            ->orderBy('id')->lockForUpdate()->pluck('status');
+        if ($statuses->contains('RUNNING') || AgentTurnGuard::isExecuting($agentId)) {
+            throw new AgentBusyException('The agent is still running a task or finishing a previous turn. Retry the transfer once it stops.');
+        }
     }
 
     /**

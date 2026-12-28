@@ -860,7 +860,8 @@
                 "tags": [
                     "Agents"
                 ],
-                "summary": "TransferPrincipal AgentTransfer",
+                "summary": "Transfer Agent Ownership",
+                "description": "Transfers an agent to the target principal. Selecting the current principal keeps the agent’s ownership.",
                 "parameters": [
                     {
                         "name": "id",
@@ -871,9 +872,33 @@
                         }
                     }
                 ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "required": [
+                                    "principal_id"
+                                ],
+                                "properties": {
+                                    "principal_id": {
+                                        "type": "integer"
+                                    }
+                                },
+                                "type": "object"
+                            }
+                        }
+                    }
+                },
                 "responses": {
+                    "200": {
+                        "description": "Ownership transferred, or no change when principal_id is already the current principal."
+                    },
+                    "409": {
+                        "description": "AGENT_BUSY. A running task or an earlier turn that is still finishing after an abort prevents the ownership change. Retry after execution has stopped."
+                    },
                     "default": {
-                        "description": "JSON envelope: `{data: ...}` on success, `{error: {code, message}}` on error."
+                        "description": "JSON error envelope with error.code and error.message."
                     }
                 },
                 "security": [

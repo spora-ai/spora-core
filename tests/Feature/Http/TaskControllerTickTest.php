@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Psr\Log\AbstractLogger;
+use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Spora\Agents\ErrorClassifier;
 use Spora\Agents\Orchestrator;
@@ -23,6 +25,7 @@ use Spora\Services\TaskService;
 use Spora\Services\ToolCallSerializer;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Tests\Feature\HandoverE2eScriptedDriver;
 
 defined('TICK_TEST_PASSWORD') || define('TICK_TEST_PASSWORD', 'Password1!');
 const TICK_DT = 'Y-m-d H:i:s';
@@ -34,7 +37,7 @@ const TICK_DT = 'Y-m-d H:i:s';
  * @param  ?LLMDriverInterface  $llm
  * @return array{controller: TaskTickController, orchestrator: Orchestrator, mercure: MercurePublisherInterface, userId: int, agentId: int}
  */
-function makeTickController(WorkerRuntimeMode $runtimeMode, ?LLMDriverInterface $llm = null): array
+function makeTickController(WorkerRuntimeMode $runtimeMode, ?LLMDriverInterface $llm = null, ?LoggerInterface $turnLogger = null): array
 {
     $authService = bootAuthLayer();
     $userId = $authService->register('tick@example.com', TICK_TEST_PASSWORD, 'Tick');
@@ -65,7 +68,7 @@ function makeTickController(WorkerRuntimeMode $runtimeMode, ?LLMDriverInterface 
     });
     $factory = Mockery::mock(DriverFactory::class);
     $factory->allows('makeFromAgent')->andReturn($driver);
-    $orchestrator = new Orchestrator($factory, new OrchestratorConfig(logger: new NullLogger()));
+    $orchestrator = new Orchestrator($factory, new OrchestratorConfig(logger: $turnLogger ?? new NullLogger()));
 
     /** @var Mockery\MockInterface&MercurePublisherInterface $mercure */
     $mercure = Mockery::mock(MercurePublisherInterface::class)->shouldIgnoreMissing();
@@ -356,6 +359,43 @@ describe('TaskController::tick (client-worker mode)', function (): void {
             ->and($task->lease_owner)->toBeNull()
             ->and($task->lease_expires_at)->toBeNull();
     });
+
+    it('only applies the HTTP fallback failure to the execution that threw', function (bool $resume): void {
+        $driver = new HandoverE2eScriptedDriver(new LLMResponse('Unused response.', [], 0, 0, 'cmp_unused'));
+        $driver->beforeComplete = static function (): never {
+            throw new RuntimeException('Provider unavailable.');
+        };
+        $turnLogger = new class extends AbstractLogger {
+            public ?Closure $beforeFailure = null;
+
+            public function log($level, string|Stringable $message, array $context = []): void
+            {
+                if ($message === 'tick() failed') {
+                    $this->beforeFailure?->__invoke();
+                    // Fail before the orchestrator writes its own failure state.
+                    throw new RuntimeException('The turn could not finish reporting its failure.');
+                }
+            }
+        };
+        $harness = makeTickController(WorkerRuntimeMode::Client, $driver, $turnLogger);
+        $task = seedTickTask($harness['userId'], $harness['agentId']);
+        if ($resume) {
+            $turnLogger->beforeFailure = static function () use ($harness, $task): void {
+                $harness['orchestrator']->abort($task->id);
+                $harness['orchestrator']->continue($task->id, 'New turn');
+                Task::whereKey($task->id)->where('status', 'QUEUED')->whereNull('lease_owner')->update([
+                    'status' => 'RUNNING',
+                    'lease_owner' => 'new-worker',
+                ]);
+            };
+        }
+
+        expect($harness['controller']->tick(buildTickRequest($task->id))->getStatusCode())->toBe(Response::HTTP_OK);
+        $task->refresh();
+        expect($task->status)->toBe($resume ? 'RUNNING' : 'FAILED')
+            ->and($task->error_code)->toBe($resume ? null : 'UNKNOWN')
+            ->and($task->lease_owner)->toBe($resume ? 'new-worker' : null);
+    })->with(['current execution' => [false], 'continued execution' => [true]]);
 
     it('clears the lease once the row reaches a terminal status', function (): void {
         // After a successful tick that lands on COMPLETED, the lease must

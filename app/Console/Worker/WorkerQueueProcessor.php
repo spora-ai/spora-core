@@ -135,7 +135,7 @@ final class WorkerQueueProcessor
             ]);
             $output->writeln(sprintf('<error>Task %d failed: %s</error>', $task->id, $e->getMessage()));
 
-            Task::where('id', $task->id)
+            $task->matchingExecution()
                 ->where('status', 'RUNNING')
                 ->update([
                     'status'         => 'FAILED',

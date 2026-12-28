@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Spora\Http;
 
 use JsonException;
+use OpenApi\Attributes as OA;
 use RuntimeException;
 use Spora\Auth\AuthService;
 use Spora\Drivers\DriverFactory;
@@ -14,6 +15,8 @@ use Spora\Services\AgentPictures\AgentPictureService;
 use Spora\Services\AgentPrincipalServiceInterface;
 use Spora\Services\AgentResource;
 use Spora\Services\AgentResourceContext;
+use Spora\Services\Exceptions\AgentAdmissionDeniedException;
+use Spora\Services\Exceptions\AgentBusyException;
 use Spora\Services\Exceptions\UnauthorizedTransferException;
 use Spora\Services\ToolIconResolver;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -51,16 +54,36 @@ final class AgentTransferController
         private readonly ?AgentPictureService $pictureService = null,
     ) {}
 
-    /**
-     * POST /api/v1/agents/{id}/transfer
-     *
-     * Body: { "principal_id": int }
-     *
-     * The 409 conflict response is reserved for
-     * `PrincipalHasDependentsException`; here, the only failure modes
-     * are 403 (caller does not control source/target) and 404 (agent
-     * or target principal not found).
-     */
+    #[OA\Post(
+        path: '/api/v1/agents/{id}/transfer',
+        tags: ['Agents'],
+        summary: 'Transfer Agent Ownership',
+        description: 'Transfers an agent to the target principal. Selecting the current principal keeps the agent’s ownership.',
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['principal_id'],
+                properties: [
+                    new OA\Property(property: 'principal_id', type: 'integer'),
+                ],
+                type: 'object',
+            ),
+        ),
+        responses: [
+            new OA\Response(
+                response: 200,
+                description: 'Ownership transferred, or no change when principal_id is already the current principal.',
+            ),
+            new OA\Response(
+                response: 409,
+                description: 'AGENT_BUSY. A running task or an earlier turn that is still finishing after an abort prevents the ownership change. Retry after execution has stopped.',
+            ),
+            new OA\Response(
+                response: 'default',
+                description: 'JSON error envelope with error.code and error.message.',
+            ),
+        ],
+    )]
     public function transferPrincipal(Request $request): JsonResponse
     {
         // {id} comes through the route as a request attribute. Reading
@@ -159,14 +182,18 @@ final class AgentTransferController
     private function runTransfer(int $agentId, int $targetPrincipalId, int $callerUserId): Agent|JsonResponse
     {
         try {
-            return $this->principalService->transferAgent($agentId, $targetPrincipalId, $callerUserId);
+            $result = $this->principalService->transferAgent($agentId, $targetPrincipalId, $callerUserId);
+        } catch (AgentBusyException $e) {
+            $result = $this->error('AGENT_BUSY', $e->getMessage(), Response::HTTP_CONFLICT);
         } catch (UnauthorizedTransferException $e) {
-            return $this->forbidden('FORBIDDEN', $e->getMessage());
-        } catch (\Spora\Services\Exceptions\AgentAdmissionDeniedException $e) {
+            $result = $this->forbidden('FORBIDDEN', $e->getMessage());
+        } catch (AgentAdmissionDeniedException $e) {
             throw $e;
         } catch (RuntimeException $e) {
-            return $this->notFound('NOT_FOUND', $e->getMessage());
+            $result = $this->notFound('NOT_FOUND', $e->getMessage());
         }
+
+        return $result;
     }
 
     private function resolveSupportsImageInput(Agent $agent): bool

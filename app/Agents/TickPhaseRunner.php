@@ -7,6 +7,7 @@ namespace Spora\Agents;
 use Illuminate\Database\Capsule\Manager as Capsule;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
+use Spora\Agents\Exceptions\StaleTurnException;
 use Spora\Agents\ValueObjects\HistoryMessageContext;
 use Spora\Drivers\DriverFactory;
 use Spora\Drivers\ValueObjects\LLMRequest;
@@ -122,7 +123,7 @@ final class TickPhaseRunner
             return;
         }
 
-        $this->dispatchLlmTurn($taskId, $task);
+        $this->dispatchLlmTurn($task);
 
         // After LLM response — extend so the next recursive tick (or the
         // post-approval pickup on the next daemon tick) does not race the
@@ -137,24 +138,42 @@ final class TickPhaseRunner
      * bookkeeping — extracted from {@see runTick()} to keep that method
      * at ≤3 `return` statements.
      */
-    private function dispatchLlmTurn(int $taskId, Task $task): void
+    private function dispatchLlmTurn(Task $task): void
     {
         try {
             $context = $this->prepareTickContext($task);
         } catch (RuntimeException $e) {
-            $this->orchestrator->errorClassifier->markTaskNoLlmConfiguration($taskId, $e);
+            if (!$task->matchingExecution()->where('status', 'RUNNING')->exists()) {
+                return;
+            }
+            $this->orchestrator->errorClassifier->markTaskNoLlmConfiguration($task, $e);
             throw $e;
         }
 
-        Task::where('id', $taskId)->increment('step_count');
-
+        $guard = new AgentTurnGuard($task->agent_id);
         try {
-            $response = $this->dispatchLlmRequest($context);
+            $this->dispatchAndApply($context, $guard);
+        } finally {
+            $guard->release();
+        }
+    }
+
+    private function dispatchAndApply(array $context, AgentTurnGuard $guard): void
+    {
+        $task = $context['task'];
+        try {
+            $response = $this->dispatchLlmRequest($context, $guard);
         } catch (UsageLimitExceededException $e) {
-            $this->abortForUsageLimit($taskId, $e);
+            if ($task->matchingExecution()->whereIn('status', TaskLifecyclePolicy::IN_PROGRESS_STATUSES)->exists()) {
+                $guard->acquire();
+                $this->abortForUsageLimit($task, $e);
+            }
             return;
         } catch (Throwable $e) {
-            $this->handleTickFailure($taskId, $context, $e);
+            if (!$e instanceof StaleTurnException && $task->matchingExecution()->where('status', 'RUNNING')->exists()) {
+                $guard->acquire();
+                $this->handleTickFailure($task, $context, $e);
+            }
             return;
         }
 
@@ -165,10 +184,10 @@ final class TickPhaseRunner
         // process the LLM response as if the task were still running
         // and call completeTaskWithResponse, flipping status back to
         // COMPLETED and discarding the abort.
-        $currentStatus = Task::where('id', $taskId)->value('status');
-        if ($currentStatus !== 'RUNNING') {
-            $this->logger?->info('Tick bailed — task was aborted while waiting on LLM', [
-                'task_id' => $taskId,
+        $currentStatus = $task->matchingExecution()->value('status');
+        if ($currentStatus !== 'RUNNING' || !$guard->stillHeld()) {
+            $this->logger?->info('Tick bailed — model response no longer belongs to the active turn', [
+                'task_id' => $task->id,
                 'status'  => $currentStatus,
             ]);
             return;
@@ -177,7 +196,7 @@ final class TickPhaseRunner
         try {
             $this->handleTickLlmResponse($context, $response);
         } catch (UsageLimitExceededException $e) {
-            $this->abortForUsageLimit($taskId, $e);
+            $this->abortForUsageLimit($task, $e);
         }
     }
 
@@ -229,7 +248,7 @@ final class TickPhaseRunner
             } catch (UsageLimitExceededException $e) {
                 // This phase runs before the provider call, so an over-limit
                 // task fails without spending a token.
-                $this->abortForUsageLimit($task->id, $e);
+                $this->abortForUsageLimit($task, $e);
                 return;
             }
         }
@@ -303,9 +322,10 @@ final class TickPhaseRunner
 
         $resolver = $this->principalResolver ?? new PrincipalResolver();
         $principalContext = $resolver->resolveForToolExecute($agent->id);
+        $systemPrompt = $agent->system_prompt;
 
         $request = new LLMRequest(
-            systemPrompt: $this->resolveSystemPrompt($agent),
+            systemPrompt: $systemPrompt !== null && $systemPrompt !== '' ? $systemPrompt : 'You are a helpful AI assistant.',
             messages: $this->orchestrator->buildMessages($task->id),
             tools: $this->orchestrator->toolDefinitionBuilder->buildToolDefinitions($enabledClasses, $agent->id, $principalContext),
             contextWindow: $llmConfig['context_window'],
@@ -324,16 +344,30 @@ final class TickPhaseRunner
         ];
     }
 
-    private function resolveSystemPrompt(Agent $agent): string
+    private function dispatchLlmRequest(array $context, AgentTurnGuard $guard): LLMResponse
     {
-        return ($agent->system_prompt !== null && $agent->system_prompt !== '')
-            ? $agent->system_prompt
-            : 'You are a helpful AI assistant.';
-    }
+        $task = $context['task'];
+        $active = $task->matchingExecution()->where('status', 'RUNNING');
+        if ((clone $active)->increment('step_count') === 0) {
+            throw new StaleTurnException();
+        }
 
-    private function dispatchLlmRequest(array $context): LLMResponse
-    {
-        return $this->llmCallRunner->complete($context['task'], $context['agent'], $context['request']);
+        // An abort can unblock a transfer while the driver or meter is
+        // being prepared. Discard the old request even if the new owner
+        // has already restarted the task.
+        return $this->llmCallRunner->complete(
+            $task,
+            $context['agent'],
+            $context['request'],
+            static function () use ($active, $guard): void {
+                // Acquire before rechecking so an abort cannot let a transfer
+                // overtake the call between the check and provider dispatch.
+                $guard->acquire();
+                if (!$active->exists() || !$guard->stillHeld()) {
+                    throw new StaleTurnException();
+                }
+            },
+        );
     }
 
     /**
@@ -425,8 +459,14 @@ final class TickPhaseRunner
      *   agent: Agent
      * } $context
      */
-    private function handleTickFailure(int $taskId, array $context, Throwable $e): void
+    private function handleTickFailure(Task $task, array $context, Throwable $e): void
     {
+        $active = $task->matchingExecution()->where('status', 'RUNNING');
+        if (!(clone $active)->exists()) {
+            return;
+        }
+
+        $taskId = $task->id;
         $this->logger?->error('tick() failed', [
             'task_id'         => $taskId,
             'exception_class' => get_class($e),
@@ -435,13 +475,10 @@ final class TickPhaseRunner
 
         if ($this->orchestrator->errorClassifier->isContextWindowError($e)) {
             try {
-                $this->orchestrator->contextWindowRecovery->tryCompactionAndRetry($context['task'], $context['agent'], $e);
+                $this->orchestrator->contextWindowRecovery->tryCompactionAndRetry($task, $context['agent'], $e);
             } catch (UsageLimitExceededException $limit) {
-                // The recovery's own compaction hit a limit. That is what
-                // stopped the run, and it is terminal: reporting it as a
-                // context-window error would send the task down a recovery
-                // path that spends the budget the limit refused.
-                $this->abortForUsageLimit($taskId, $limit);
+                // Compaction must not retry a request the budget refused.
+                $this->abortForUsageLimit($task, $limit);
             }
             return;
         }
@@ -450,25 +487,20 @@ final class TickPhaseRunner
         $friendlyMsg = $this->orchestrator->errorClassifier->friendlyMessageForError($e, $errorCode);
 
         try {
-            $updated = Task::where('id', $taskId)
-                ->where('status', 'RUNNING')
-                ->update([
-                    'status'         => 'FAILED',
-                    'failure_reason' => Utf8Sanitizer::scrubString($e->getMessage()),
-                    'error_code'     => $errorCode,
-                    'error_message'  => Utf8Sanitizer::scrubString($friendlyMsg),
-                ]);
+            $updated = $active->update([
+                'status'         => 'FAILED',
+                'failure_reason' => Utf8Sanitizer::scrubString($e->getMessage()),
+                'error_code'     => $errorCode,
+                'error_message'  => Utf8Sanitizer::scrubString($friendlyMsg),
+            ]);
 
             if ($updated > 0) {
-                $failedTask = Task::where('id', $taskId)->first();
+                $failedTask = $task->matchingExecution()->where('status', 'FAILED')->first();
                 if ($failedTask !== null) {
                     $this->notifyFailedAndScheduleRetry($failedTask, $errorCode);
+                    // A terminal child lets the parent finish waiting, unless a retry is armed.
+                    $this->maybeResumeParentForChild($taskId);
                 }
-
-                // A child task that failed still counts as "terminal" for the
-                // parent's wait — the parent will resume with the failure
-                // message as the tool result.
-                $this->maybeResumeParentForChild($taskId);
             }
         } catch (Throwable) {
             // Ignore failure — DB itself may be unavailable.
@@ -488,11 +520,11 @@ final class TickPhaseRunner
      * retry is scheduled: a limit is terminal, and `USAGE_LIMIT_REACHED` is
      * not retryable.
      */
-    private function abortForUsageLimit(int $taskId, UsageLimitExceededException $e): void
+    private function abortForUsageLimit(Task $task, UsageLimitExceededException $e): void
     {
         $reason = $e->decision()->reason;
 
-        $updated = Task::where('id', $taskId)
+        $updated = $task->matchingExecution()
             ->whereIn('status', TaskLifecyclePolicy::IN_PROGRESS_STATUSES)
             ->update([
                 'status'         => 'FAILED',
@@ -505,12 +537,12 @@ final class TickPhaseRunner
             return;
         }
 
-        $this->closePendingApprovals($taskId, $reason);
-
-        $failedTask = Task::where('id', $taskId)->first();
+        $failedTask = $task->matchingExecution()->where('status', 'FAILED')->first();
         if ($failedTask === null) {
             return;
         }
+
+        $this->closePendingApprovals($task->id, $reason);
 
         try {
             $this->notificationService?->notifyTaskFailed($failedTask);
@@ -525,7 +557,7 @@ final class TickPhaseRunner
         // parent's wait — the parent will resume with the failure message
         // as the tool result. Without this the parent stays
         // AWAITING_SUB_AGENTS after its last child is gone.
-        $this->maybeResumeParentForChild($taskId);
+        $this->maybeResumeParentForChild($task->id);
     }
 
     /**

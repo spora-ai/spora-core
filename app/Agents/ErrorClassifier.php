@@ -56,13 +56,13 @@ final class ErrorClassifier
      * Mark a task as FAILED with NO_LLM_CONFIGURATION if the underlying
      * exception is an {@see LlmConfigurationMissingException}.
      */
-    public function markTaskNoLlmConfiguration(int $taskId, RuntimeException $e): void
+    public function markTaskNoLlmConfiguration(Task $task, RuntimeException $e): void
     {
         if (!str_contains($e->getMessage(), 'No LLM configuration')) {
             return;
         }
 
-        Task::where('id', $taskId)->update([
+        $task->matchingExecution()->where('status', 'RUNNING')->update([
             'status'         => 'FAILED',
             'failure_reason' => $e->getMessage(),
             'error_code'     => 'NO_LLM_CONFIGURATION',

@@ -149,7 +149,7 @@ final class EffectiveToolSettings
      * Return effective settings filtered to only those with exposeToLlm === true.
      * Each entry includes the human-readable label and the resolved value.
      *
-     * @return array<string, array{label: string, value: mixed}>
+     * @return array<string, array{label: string, value: mixed, descriptions?: array<string, string>}>
      */
     public function getLlmToolSettings(string $toolClass, int $agentId, ?int $userId = null, ?PrincipalContext $context = null): array
     {
